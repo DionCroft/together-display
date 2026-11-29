@@ -1,0 +1,14 @@
+{
+  "example_only": true,
+  "schema_version": 1,
+  "device_id": "display-a",
+  "sensor": "bme688",
+  "state": "not_connected",
+  "display_message": "Sensor not connected",
+  "observed_at": null,
+  "temperature_c": null,
+  "relative_humidity_percent": null,
+  "pressure_hpa": null,
+  "gas_resistance_ohm": null,
+  "iaq": null
+}

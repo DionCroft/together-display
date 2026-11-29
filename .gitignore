@@ -1,0 +1,47 @@
+# Credentials and private configuration
+.env
+.env.*
+!.env.example
+secrets.*
+*.pem
+*.key
+device.local.*
+locations.local.*
+
+# Runtime state, logs and databases
+data/
+runtime/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.log
+*.nvs
+
+# Python and firmware outputs
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.pio/
+build/
+managed_components/
+sdkconfig.old
+*.bin
+*.elf
+*.map
+
+# Editor and OS files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Future CAD generated outputs and local locks
+*-backups/
+*.lck
+gerbers/

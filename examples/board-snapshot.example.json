@@ -1,0 +1,21 @@
+{
+  "example_only": true,
+  "schema_version": 1,
+  "board_id": "shared-board",
+  "revision": 3,
+  "generated_at": "2026-11-29T12:00:00Z",
+  "notes": [
+    {
+      "note_id": "demo-note-001",
+      "revision": 1,
+      "author_id": "person-a",
+      "body": "Example note: tea together this evening?",
+      "created_at": "2026-11-29T11:55:00Z",
+      "archived_at": null,
+      "seen_at": {
+        "person-a": "2026-11-29T11:55:00Z",
+        "person-b": null
+      }
+    }
+  ]
+}

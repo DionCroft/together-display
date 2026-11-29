@@ -1,0 +1,23 @@
+{
+  "example_only": true,
+  "schema_version": 1,
+  "device_id": "display-a",
+  "participant_id": "person-a",
+  "board_id": "shared-board",
+  "location_id": "location-a",
+  "timezone": "Europe/London",
+  "board_profile": "UNVERIFIED",
+  "lighting": {
+    "enabled": false,
+    "transport": "hue_ble",
+    "bulb_model": null,
+    "pairing_state": "not_configured"
+  },
+  "environment": {
+    "enabled": false,
+    "sensor": "bme688",
+    "state": "disabled",
+    "sda_gpio": null,
+    "scl_gpio": null
+  }
+}
