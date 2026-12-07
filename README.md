@@ -21,7 +21,7 @@ $python = "$scratch\venv\Scripts\python.exe"
 2. Select the note on B and click **Seen**. Both displays keep it pinned and A shows **Seen by B**.
 3. Click **Disconnect** on B, then **Restart bridge** on A. Click **Reconnect** on B. The same note and acknowledgement return. Click **Retry last request** on A to resend its original create ID. The board still shows one copy.
 4. To try offline composition, disconnect B, pin a second note, and reconnect. B shows it as queued until the bridge accepts it. To archive the original note, select it on A and click **Archive**.
-5. Open **Briefing** on either window for live Open-Meteo weather and TfL line status. Both start with central London weather. A follows Central and Victoria, B follows Jubilee and Northern. **Room** has simulated lighting and reports **Sensor not connected**.
+5. Open **Briefing** on either window for live Open-Meteo weather and TfL line status. Both start with central London weather. The TfL card lists affected lines first, good service below, and any lines without a status separately. Scroll for the full list. **Room** has simulated lighting and reports **Sensor not connected**.
 
 The briefing shows when each provider was fetched and the weather model time separately. A failed refresh leaves the last successful value marked stale, or shows unavailable until the first successful fetch. [Open-Meteo forecast API](https://open-meteo.com/en/docs) · [TfL Unified API](https://api-portal.tfl.gov.uk/)
 
@@ -42,6 +42,23 @@ $env:TOGETHER_TEST_SCRATCH = $scratch
 & $python -m tools.demo --verify --scratch $scratch
 & $python -m tools.demo --verify-live --scratch $scratch
 ```
+
+## Scan from a phone
+
+Start the simulator with phone access enabled. Select **Connect** on either display, then scan **Send a note** from a phone that can reach the computer on the same private network. The note is pinned on the shared board as that display's participant. Use `--phone-access <LAN_IP>` to select a local interface if needed.
+
+```powershell
+& $python -m pip install -r requirements-demo.txt
+& $python -m tools.demo --scratch $scratch --phone-access
+```
+
+For a **Join Wi-Fi** QR, copy [wifi-qr.example.json](examples/wifi-qr.example.json) to `device.local.wifi.json` and set the room's guest network details. Then run:
+
+```powershell
+& $python -m tools.demo --scratch $scratch --phone-access --wifi-qr device.local.wifi.json
+```
+
+**Join Wi-Fi** connects the scanning phone to the configured network. Show this QR only to intended people since it encodes the network password. The note form is for a trusted private network and stays up while the demo is running.
 
 ## Use the real service and displays
 

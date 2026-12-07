@@ -1,0 +1,4 @@
+{
+  "display-a": {"ssid": "Example Guest Wi-Fi", "password": "replace-with-guest-password"},
+  "display-b": {"ssid": "Another Guest Wi-Fi", "password": "replace-with-guest-password"}
+}

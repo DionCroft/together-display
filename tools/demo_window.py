@@ -1,5 +1,6 @@
 """Two touch-sized windows acting as the two simulated MQTT displays."""
 import json
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -7,9 +8,10 @@ import tkinter as tk
 from tkinter import ttk
 from zoneinfo import ZoneInfo
 
-from services.together.briefing import visible_source
+from services.together.briefing import tfl_group, visible_source
 from services.together.display import Display
 from services.together.mqtt import Settings
+from tools.connect_codes import paint
 from tools.demo_theme import DARK, LIGHT, ScrollPane, Theme
 
 WEATHER_PIXELS = {
@@ -21,8 +23,9 @@ WEATHER_PIXELS = {
 
 
 class Window:
-    def __init__(self, root, directory, display, name):
+    def __init__(self, root, directory, display, name, phone_url="", wifi_payload=""):
         self.root, self.display, self.directory = root, display, directory
+        self.phone_url, self.wifi_payload = phone_url, wifi_payload
         device = display.settings.devices[display.identity]
         self.tz = ZoneInfo(device.get("timezone", "Europe/London"))
         self.names = {cfg["person"]: cfg.get("name", cfg["person"])
@@ -83,13 +86,14 @@ class Window:
         tabs = t.frame(self.root, "Screen")
         tabs.pack(fill="x", padx=14, pady=(0, 8))
         self.pages, self.tabs, self.panes = {}, {}, {}
-        for name in ("Board", "Briefing", "Room"):
+        for name in ("Board", "Briefing", "Room", "Connect"):
             self.tabs[name] = t.button(tabs, name, lambda page=name: self.show(page), "Tab")
             self.tabs[name].pack(side="left", fill="x", expand=True, padx=(0 if name == "Board" else 5, 0))
             self.pages[name] = t.frame(self.root, "Screen")
         self.build_board(self.pages["Board"])
         self.build_briefing(self.pages["Briefing"])
         self.build_room(self.pages["Room"])
+        self.build_connect(self.pages["Connect"])
         self.show("Board")
 
     def show(self, page):
@@ -166,6 +170,35 @@ class Window:
         shell.pack(fill="x")
         t.label(environment, "ENVIRONMENT", role="Accent", size="caption").pack(anchor="w")
         t.label(environment, "Sensor not connected", size="heading").pack(anchor="w", pady=(5, 0))
+
+    def build_connect(self, page):
+        t = self.theme
+        shell, panel = t.panel(page, inset=10)
+        shell.pack(fill="both", expand=True)
+        choices = t.frame(panel)
+        choices.pack(fill="x")
+        for text, payload, hint in (
+            ("Send a note", self.phone_url, "Scan on the same network to pin a note."),
+            ("Join Wi-Fi", self.wifi_payload, "Scan with your phone camera to join the room Wi-Fi."),
+        ):
+            button = t.button(choices, text, lambda data=payload, caption=hint: self.show_code(data, caption))
+            button.pack(side="left", fill="x", expand=True, padx=2)
+            if not payload:
+                button.state(["disabled"])
+        self.connect_hint = t.label(panel, size="small", role="Muted", justify="center", wraplength=365)
+        self.connect_hint.pack(pady=(8, 5))
+        self.qr = tk.Canvas(panel, width=192, height=192, bg="white", borderwidth=0, highlightthickness=0)
+        if self.phone_url:
+            self.show_code(self.phone_url, "Scan on the same network to pin a note.")
+        elif self.wifi_payload:
+            self.connect_hint.configure(text="Choose Join Wi-Fi to reveal the network code.")
+        else:
+            self.connect_hint.configure(text="Start with --phone-access for note links or --wifi-qr for Wi-Fi.")
+
+    def show_code(self, payload, hint):
+        paint(self.qr, payload)
+        self.connect_hint.configure(text=hint)
+        self.qr.pack()
 
     def toggle_lamp(self):
         self.lamp_on = not self.lamp_on
@@ -350,15 +383,25 @@ class Window:
             t.label(row, "Weather unavailable", size="heading").pack(side="left")
         self.source_details(self.weather, weather)
         self.source_heading(self.travel, "TFL LINE STATUS", travel)
-        for line in (travel["data"] or []) if travel else ():
-            row = t.frame(self.travel, "Tile", padding=(7, 2))
-            row.pack(fill="x", pady=(3, 0))
-            t.label(row, line["line"], face="Tile", size="caption").pack(side="left")
-            color = {"Good Service": "Good", "Unavailable": "Muted", "Unknown": "Muted"}.get(line["status"], "Warn")
-            t.label(row, line["status"], face="Tile", role=color, size="small").pack(side="right")
+        self.source_details(self.travel, travel)
         if not travel or not travel["data"]:
             t.label(self.travel, "TfL line status unavailable", size="heading").pack(anchor="w", pady=(5, 0))
-        self.source_details(self.travel, travel)
+            return
+        for group, title, color in ((0, "AFFECTED", "Warn"), (1, "GOOD SERVICE", "Good"),
+                                    (2, "STATUS UNAVAILABLE", "Muted")):
+            lines = [line for line in travel["data"] if tfl_group(line["status"]) == group]
+            if not lines:
+                if group == 0:
+                    t.label(self.travel, "No disruptions reported", role="Good", size="small").pack(anchor="w", pady=(6, 0))
+                continue
+            t.label(self.travel, f"{title}  ·  {len(lines)}", role=color, size="caption").pack(anchor="w", pady=(9, 1))
+            for line in lines:
+                row = t.frame(self.travel, "Tile", padding=(7, 3))
+                row.pack(fill="x", pady=(3, 0))
+                t.label(row, line["line"], face="Tile", size="caption", wraplength=158).pack(side="left")
+                label = t.label(row, line["status"], face="Tile", role=color, size="small", wraplength=175,
+                                justify="right")
+                label.pack(side="right")
 
     def refresh(self):
         self.display.tick()
@@ -393,7 +436,8 @@ def main():
     passwords = json.loads((directory / "credentials.json").read_text(encoding="utf-8"))
     display = Display(settings, identity, passwords[identity], directory / f"{identity}.json")
     root = tk.Tk()
-    Window(root, directory, display, settings.devices[identity]["name"])
+    Window(root, directory, display, settings.devices[identity]["name"],
+           os.environ.get("TOGETHER_PHONE_URL", ""), os.environ.get("TOGETHER_WIFI_JOIN", ""))
     try:
         root.mainloop()
     finally:

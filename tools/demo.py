@@ -14,11 +14,13 @@ from time import monotonic, sleep
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from services.together.briefing import timestamp
+from services.together.briefing import tfl_group, timestamp
 from services.together.display import Display
 from services.together.live_briefing import weather_place
 from services.together.mqtt import Settings, publish
+from services.together.phone import private_ipv4
 from services.together.protocol import utcnow
+from tools.connect_codes import wifi_codes
 
 LONDON = {"name": "Central London", "latitude": 51.5072, "longitude": -0.1276}
 DEVICES = {
@@ -81,10 +83,12 @@ def check_live(*displays):
         weather, tfl = feed["weather"], feed["tfl"]
         assert weather["observed_at"]
         assert feed["tfl_kind"] == "line_status"
-        lines = ", ".join(f"{line['line']} {line['status']}" for line in tfl["data"])
+        groups = [tfl_group(line["status"]) for line in tfl["data"]]
+        assert groups == sorted(groups)
         print(f"{display.identity}: Open-Meteo {weather['data']['temperature_c']:g} °C "
               f"(model {weather['observed_at']}, fetched {weather['fetched_at']}); "
-              f"TfL {lines} (fetched {tfl['fetched_at']})", flush=True)
+              f"TfL {groups.count(0)} affected, {groups.count(1)} good, {groups.count(2)} unknown "
+              f"(fetched {tfl['fetched_at']})", flush=True)
 
 
 def wait_until(condition, *displays, seconds=20):
@@ -169,20 +173,43 @@ def verify(settings, root, passwords, restart, live=False):
         b.stop()
 
 
-def launch(root, devices, *, verify_only=False, verify_live=False, fixtures=False, feed_dir=None):
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+def available_port(host):
+    with socket.socket() as sock:
+        sock.bind((host, 0))
+        return sock.getsockname()[1]
+
+
+def phone_address(value):
+    if value != "auto":
+        return private_ipv4(value)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        # Resolve the default local address through the routing table without sending a packet.
+        sock.connect(("192.0.2.1", 9))
+        return private_ipv4(sock.getsockname()[0])
+
+
+def launch(root, devices, *, verify_only=False, verify_live=False, fixtures=False, feed_dir=None,
+           phone_host=None, wifi=None):
+    port = available_port("127.0.0.1")
     config = {"host": "127.0.0.1", "port": port, "board": "shared-board", "devices": devices, "tls": False}
     settings = Settings(**config)
     passwords = {name: secrets.token_urlsafe(24) for name in ("bridge", *devices)}
     (root / "settings.json").write_text(json.dumps(config), encoding="utf-8")
     (root / "credentials.json").write_text(json.dumps(passwords), encoding="utf-8")
 
-    def child(module, *args, password=None):
-        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
-        if password is not None:
-            env["TOGETHER_MQTT_PASSWORD"] = password
+    phone_args, phone_urls = (), {}
+    if phone_host:
+        phone_port = available_port(phone_host)
+        tokens = {device: secrets.token_urlsafe(18) for device in settings.devices}
+        phone_config = root / "phone.local.json"
+        phone_config.write_text(json.dumps({"bind": phone_host, "port": phone_port, "tokens": tokens}),
+                                encoding="utf-8")
+        phone_args = ("--phone-config", phone_config)
+        phone_urls = {device: f"http://{phone_host}:{phone_port}/send/{token}"
+                      for device, token in tokens.items()}
+
+    def child(module, *args, **variables):
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", **variables)
         return subprocess.Popen([sys.executable, "-m", module, *map(str, args)], env=env)
 
     broker = child("tools.demo", "--broker", root)
@@ -197,7 +224,8 @@ def launch(root, devices, *, verify_only=False, verify_live=False, fixtures=Fals
         else:
             source = ("--briefing-demo",) if fixtures else ("--live-briefing",)
         bridge = child("services.together.bridge", "--config", root / "settings.json",
-                       "--db", root / "board.sqlite3", *source, password=passwords["bridge"])
+                       "--db", root / "board.sqlite3", *source, *phone_args,
+                       TOGETHER_MQTT_PASSWORD=passwords["bridge"])
 
     try:
         wait_until((root / "broker-ready").exists, seconds=10)
@@ -205,7 +233,10 @@ def launch(root, devices, *, verify_only=False, verify_live=False, fixtures=Fals
         if verify_only or verify_live:
             verify(settings, root, passwords, restart, live=verify_live)
         else:
-            windows = [child("tools.demo_window", root, device) for device in settings.devices]
+            windows = [child("tools.demo_window", root, device,
+                             TOGETHER_PHONE_URL=phone_urls.get(device, ""),
+                             TOGETHER_WIFI_JOIN=(wifi or {}).get(device, ""))
+                       for device in settings.devices]
             marker = root / "restart"
             while any(process.poll() is None for process in windows):
                 if marker.exists():
@@ -232,6 +263,9 @@ def main():
     sources.add_argument("--fixtures", action="store_true", help="use the labelled offline briefing fixtures")
     sources.add_argument("--feed-dir", type=Path, help="read an existing Discord-Debrief export directory")
     parser.add_argument("--locations", type=Path, help="private weather and TfL settings for each window")
+    parser.add_argument("--phone-access", metavar="LAN_IP", nargs="?", const="auto",
+                        help="enable the phone note form on the detected or specified private IPv4 address")
+    parser.add_argument("--wifi-qr", type=Path, help="private Wi-Fi settings for the phone join codes")
     parser.add_argument("--scratch", type=Path, help="parent directory for isolated demo state")
     parser.add_argument("--broker", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -246,6 +280,12 @@ def main():
         parser.error("--verify uses fixtures; --verify-live uses direct provider requests")
     try:
         devices = configured_devices(args.locations)
+        host = phone_address(args.phone_access) if args.phone_access else None
+        wifi = wifi_codes(args.wifi_qr, devices)
+        if host or wifi:
+            import qrcode  # Check the optional GUI dependency before starting child processes.
+    except ModuleNotFoundError:
+        parser.error("install the updated requirements-demo.txt to use QR codes")
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     if args.feed_dir and not args.feed_dir.is_dir():
@@ -254,7 +294,7 @@ def main():
         args.scratch.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="together-demo-", dir=args.scratch) as root:
         launch(Path(root), devices, verify_only=args.verify, verify_live=args.verify_live,
-               fixtures=args.fixtures or args.verify, feed_dir=args.feed_dir)
+               fixtures=args.fixtures or args.verify, feed_dir=args.feed_dir, phone_host=host, wifi=wifi)
 
 
 if __name__ == "__main__":

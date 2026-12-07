@@ -79,6 +79,7 @@ def main():
     sources.add_argument("--briefing-demo", action="store_true", help="publish labelled fixtures on loopback")
     sources.add_argument("--live-briefing", action="store_true", help="fetch live Open-Meteo and TfL data")
     parser.add_argument("--discord", type=Path, help="enable configured Discord command adapter")
+    parser.add_argument("--phone-config", type=Path, help="private configuration for the LAN phone form")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     settings = Settings(**json.loads(args.config.read_text(encoding="utf-8-sig")))
@@ -97,8 +98,18 @@ def main():
             live = LiveBriefing(bridge.board, settings.devices.values())
         except ValueError as exc:
             parser.error(str(exc))
+    phone = None
+    if args.phone_config:
+        from .phone import PhoneServer
+
+        try:
+            phone = PhoneServer(bridge, json.loads(args.phone_config.read_text(encoding="utf-8-sig")))
+        except (ValueError, OSError) as exc:
+            parser.error(f"Could not start the phone form: {exc}")
     bridge.start(password)
     try:
+        if phone is not None:
+            phone.start()
         feeds = FeedPublisher(bridge, args.feed_dir, args.briefing_demo, live=live)
         if args.discord:
             from .discord_adapter import run
@@ -121,6 +132,8 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        if phone is not None:
+            phone.close()
         if live is not None:
             live.close()
         bridge.stop()

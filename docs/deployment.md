@@ -18,6 +18,12 @@ Supply each device's `weather` name, latitude and longitude in the bridge config
 
 A supervisor can start that command after networking. For systemd, use a dedicated unprivileged `together` user, `WorkingDirectory=/opt/together-display`, `EnvironmentFile=/etc/together/bridge.env`, `StateDirectory=together`, and `Restart=on-failure`. Grant the feed exporter permission to replace source files and the bridge read access. Keep both home coordinates and all credentials in private deployment settings.
 
+### Local phone note form
+
+To enable the phone form on a bridge, copy [phone.example.json](../examples/phone.example.json) to a private `device.local.phone.json`. Set `bind` to the bridge host's private IPv4 address and generate a separate token per permitted display with `python -c "import secrets; print(secrets.token_urlsafe(18))"`. Keep that file private. Add `--phone-config /path/to/device.local.phone.json` to the bridge command. Each link is `http://<bind>:<port>/send/<token>`. It grants permission to pin a note as the matching participant, so share it only with intended people. Use a trusted private network. If a phone is in another home, it needs a private route to that bridge.
+
+For a simulator, `--phone-access` generates the two links for the session automatically. The Windows host and its network must allow the phone to reach the selected listener.
+
 Each display is provisioned separately using `firmware/include/device.local.hpp` with its own MQTT identity, Wi-Fi credentials, participant name and POSIX timezone. See the [firmware instructions](../firmware/README.md). Keep the resulting binaries private when credentials are compiled in. The demo already generates isolated credentials and does not need this provisioning.
 
 For a running SQLite backup use the SQLite backup API or `sqlite3 /var/lib/together/board.sqlite3 ".backup /secure/path/together.sqlite3"`. Keep the whole database, including command receipts. To restore, stop the service and replace the database with a consistent backup. Clear the displays' local board snapshot only if its cached revision exceeds the restored one, preserving `/outbox.json` and BLE NVS. Keep provisioning IDs stable when replacing a device.

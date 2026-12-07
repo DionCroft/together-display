@@ -197,9 +197,22 @@ String sourceText(JsonObjectConst source, bool currentWeather) {
     if (currentWeather && !source["data"].isNull()) {
         output += String("\n") + String(source["data"]["temperature_c"].as<float>(), 1) + " °C  |  "
                 + displayText(source["data"]["description"] | "");
-    } else if (!currentWeather) {
-        for (JsonObjectConst line : source["data"].as<JsonArrayConst>()) {
-            output += String("\n") + displayText(line["line"] | "") + "  |  " + displayText(line["status"] | "");
+    } else if (!currentWeather && !source["data"].isNull()) {
+        const char *headings[] = {"Affected", "Good service", "Status unavailable"};
+        for (unsigned group = 0; group < 3; ++group) {
+            bool heading = false;
+            for (JsonObjectConst line : source["data"].as<JsonArrayConst>()) {
+                const char *value = line["status"] | "Unknown";
+                const unsigned kind = !strcmp(value, "Good Service") ? 1
+                    : (!strcmp(value, "Unknown") || !strcmp(value, "Unavailable")) ? 2 : 0;
+                if (kind != group) continue;
+                if (!heading) {
+                    output += String("\n\n") + headings[group];
+                    heading = true;
+                }
+                output += String("\n") + displayText(line["line"] | "") + "  |  " + displayText(value);
+            }
+            if (group == 0 && !heading) output += "\n\nNo disruptions reported";
         }
     }
     return output;
@@ -282,6 +295,52 @@ void refreshRoom() {
         ? String("White temperature · ") + (1000000 / state.mired) + " K" : "White temperature · colour active");
 }
 
+struct ConnectCode {
+    const char *payload;
+    const char *hint;
+};
+
+const ConnectCode PhoneCode{TD_PHONE_URL, "Scan on the same network to pin a note."};
+const ConnectCode WifiCode{TD_WIFI_JOIN_QR, "Scan with your phone to join the room Wi-Fi."};
+lv_obj_t *connectQr;
+lv_obj_t *connectHint;
+
+void showConnectCode(lv_event_t *event) {
+    if (!connectQr) return;
+    auto *code = static_cast<const ConnectCode *>(lv_event_get_user_data(event));
+    bool ready = lv_qrcode_update(connectQr, code->payload, strlen(code->payload)) == LV_RES_OK;
+    visible(connectQr, ready);
+    lv_label_set_text(connectHint, ready ? code->hint : "Connection code could not be drawn");
+}
+
+void connectView(lv_obj_t *page) {
+    layout(page, LV_FLEX_FLOW_COLUMN, 14);
+    auto *row = container(page, LV_FLEX_FLOW_ROW);
+    if (*PhoneCode.payload) button(row, "Send a note", showConnectCode, const_cast<ConnectCode *>(&PhoneCode));
+    if (*WifiCode.payload) button(row, "Join Wi-Fi", showConnectCode, const_cast<ConnectCode *>(&WifiCode));
+    if (!*PhoneCode.payload && !*WifiCode.payload) {
+        paragraph(page, "Connection codes setup needed");
+        return;
+    }
+    connectHint = paragraph(page, "Choose a connection code");
+    // Keep a four-module white quiet zone around the encoded modules.
+    auto *frame = container(page, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_width(frame, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(frame, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(frame, lv_color_white(), 0);
+    lv_obj_set_style_pad_all(frame, 32, 0);
+    connectQr = lv_qrcode_create(frame, 184, lv_color_black(), lv_color_white());
+    if (connectQr == nullptr) {
+        visible(frame, false);
+        lv_label_set_text(connectHint, "Connection code could not be drawn");
+        lv_obj_add_state(row, LV_STATE_DISABLED);
+    } else if (*PhoneCode.payload && lv_qrcode_update(connectQr, PhoneCode.payload, strlen(PhoneCode.payload)) == LV_RES_OK) {
+        lv_label_set_text(connectHint, PhoneCode.hint);
+    } else {
+        visible(connectQr, false);
+    }
+}
+
 void startUi() {
     auto *root = lv_scr_act();
     lv_obj_set_style_bg_color(root, lv_color_hex(Paper), 0);
@@ -295,6 +354,7 @@ void startUi() {
     boardView(lv_tabview_add_tab(tabs, "Board"));
     briefingView(lv_tabview_add_tab(tabs, "Briefing"));
     roomView(lv_tabview_add_tab(tabs, "Room"));
+    connectView(lv_tabview_add_tab(tabs, "Connect"));
 }
 }
 
@@ -329,8 +389,15 @@ void loop() {
         setText(status, connection);
         auto feed = client.feed();
         visible(demo, feed["demo"] == true);
-        setText(weather, sourceText(feed["weather"].as<JsonObjectConst>(), true));
-        setText(travel, sourceText(feed["tfl"].as<JsonObjectConst>(), false));
+        static unsigned renderedFeed = ~0U;
+        static time_t renderedMinute = 0;
+        const time_t minute = clockReady() ? time(nullptr) / 60 : 0;
+        if (renderedFeed != client.feedChanges() || renderedMinute != minute) {
+            renderedFeed = client.feedChanges();
+            renderedMinute = minute;
+            setText(weather, sourceText(feed["weather"].as<JsonObjectConst>(), true));
+            setText(travel, sourceText(feed["tfl"].as<JsonObjectConst>(), false));
+        }
         refreshRoom();
     }
     lv_timer_handler();
