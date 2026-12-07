@@ -21,7 +21,7 @@ from .protocol import encode, stamp, utcnow
 
 LOG = logging.getLogger(__name__)
 WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
-TFL_URL = "https://api.tfl.gov.uk/Line/Mode/tube,dlr,overground,elizabeth-line/Status"
+TFL_URL = "https://api.tfl.gov.uk/Line/Mode/tube,dlr,overground,elizabeth-line,tram/Status"
 WEATHER_INTERVAL = 900
 TFL_INTERVAL = 300
 HTTP_TIMEOUT = 8
@@ -100,24 +100,29 @@ def tfl_record(api_key):
     response = request_json(url)
     if not isinstance(response, list):
         raise ValueError("Unexpected TfL response")
-    raw = {"good_lines": [], "issues": []}
+    raw = {"good_lines": [], "issues": [], "unknown_lines": []}
     for line in response:
         if not isinstance(line, dict):
             continue
         name = text(line.get("name"), 48)
         reports = line.get("lineStatuses")
-        if not name or not isinstance(reports, list):
+        if not name:
+            continue
+        if not isinstance(reports, list):
+            raw["unknown_lines"].append(name)
             continue
         statuses = [(text(item.get("statusSeverityDescription"), 64), text(item.get("reason"), 140))
                     for item in reports if isinstance(item, dict)]
         statuses = [item for item in statuses if item[0] and item[0] != "Unknown"]
-        if not statuses:
-            continue
-        status, reason = next((item for item in statuses if item[0] != "Good Service"), statuses[0])
-        if status == "Good Service":
+        issues = [(status, reason) for status, reason in statuses if status != "Good Service"]
+        if issues:
+            summary = " / ".join(dict.fromkeys(status for status, _ in issues))
+            reasons = " / ".join(dict.fromkeys(reason for _, reason in issues if reason))
+            raw["issues"].append({"line": name, "status": summary, "reason": reasons})
+        elif statuses:
             raw["good_lines"].append(name)
         else:
-            raw["issues"].append({"line": name, "status": status, "reason": reason})
+            raw["unknown_lines"].append(name)
     if not raw["good_lines"] and not raw["issues"]:
         raise ValueError("TfL returned no usable line statuses")
     return raw, None

@@ -112,7 +112,11 @@ class BriefingTest(unittest.TestCase):
         self.assertEqual(feed["weather"]["data"]["temperature_c"], 12.4)
         self.assertEqual(feed["weather"]["observed_at"], "2026-12-07T11:45:00Z")
         self.assertEqual(feed["tfl_kind"], "line_status")
-        self.assertEqual([line["status"] for line in feed["tfl"]["data"]], ["Minor Delays", "Unavailable"])
+        rows = feed["tfl"]["data"]
+        self.assertEqual([line["line"] for line in rows],
+                         ["Victoria", "Northern", "Central", "Jubilee", "Unknown line"])
+        self.assertEqual([line["status"] for line in rows],
+                         ["Minor Delays", "Part Closure", "Good Service", "Good Service", "Unavailable"])
 
     def test_later_device_clock_can_age_a_cached_feed(self):
         feed = normalize("home", self.record(self.raw["weather"]), self.record(self.raw["tfl"]),
@@ -120,7 +124,8 @@ class BriefingTest(unittest.TestCase):
         data = visible_source(feed["tfl"], self.now + timedelta(minutes=16))
         self.assertEqual(data["status"], "stale")
         self.assertEqual(data["fetched_at"], stamp(self.now))
-        self.assertEqual(data["data"][0]["status"], "Good Service")
+        self.assertEqual(next(row["status"] for row in data["data"] if row["line"] == "Central"),
+                         "Good Service")
 
     def test_failed_refresh_stale_and_empty_tfl_unavailable(self):
         weather = self.record(self.raw["weather"], 3, attempted_at=stamp(self.now), error="timeout")

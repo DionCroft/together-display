@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from .mqtt import publish
-from .protocol import decode, stamp, utcnow
+from .protocol import decode, encode, stamp, utcnow
 
 LOG = logging.getLogger(__name__)
 WEATHER_TTL = 3600
@@ -44,31 +44,54 @@ def weather_data(raw):
             "rain_probability_percent": number(raw.get("rain_chance_max"), 0, 100)}
 
 
+def tfl_group(status):
+    if status == "Good Service":
+        return 1
+    if status in ("Unknown", "Unavailable"):
+        return 2
+    return 0
+
+
+def wire_text(value, limit):
+    return text(value, limit).encode()[:limit].decode(errors="ignore")
+
+
 def tfl_data(raw, selected):
     available = {}
     good, issues = raw.get("good_lines"), raw.get("issues")
     if not isinstance(good, list) or not isinstance(issues, list):
         return None
+
+    def put(name, status, reason):
+        key = name.casefold()
+        previous = available.get(key)
+        if name and (previous is None or tfl_group(status) <= tfl_group(previous["status"])):
+            available[key] = {"line": name, "status": status, "reason": reason}
+
     for line in good:
-        name = text(line, 48)
-        if name:
-            available[name.casefold()] = ("Good Service", None)
+        put(wire_text(line, 48), "Good Service", None)
     for issue in issues:
-        if not isinstance(issue, dict):
-            continue
-        name = text(issue.get("line"), 48)
-        status = text(issue.get("status"), 64)
-        if name:
-            available[name.casefold()] = (status or "Unknown", text(issue.get("reason"), 140) or None)
-    if not any(status != "Unknown" for status, _ in available.values()):
+        if isinstance(issue, dict):
+            put(wire_text(issue.get("line"), 48), wire_text(issue.get("status"), 104) or "Unknown",
+                wire_text(issue.get("reason"), 100) or None)
+    if not any(tfl_group(line["status"]) != 2 for line in available.values()):
         return None
-    rows = []
+    unknown = raw.get("unknown_lines")
+    if isinstance(unknown, list):
+        for line in unknown:
+            put(wire_text(line, 48), "Unavailable", "No status for this line")
+    preferred = {name.casefold(): rank for rank, name in enumerate(selected)}
     for name in selected:
-        status, reason = available.get(name.casefold(), ("Unavailable", "No status for this line"))
-        rows.append({"line": name, "status": status, "reason": reason})
-    if not rows or all(row["status"] in ("Unknown", "Unavailable") for row in rows):
-        return None
-    return rows
+        put(wire_text(name, 48), "Unavailable", "No status for this line")
+    # The active rail and tram network fits comfortably within this display payload.
+    lines = sorted(available.values(), key=lambda line: (
+        tfl_group(line["status"]), preferred.get(line["line"].casefold(), len(preferred)),
+        line["line"].casefold(),
+    ))[:40]
+    if len(encode(lines)) > 13000:
+        for line in lines:
+            line["reason"] = None
+    return lines
 
 
 def source(record, ttl, convert, now):

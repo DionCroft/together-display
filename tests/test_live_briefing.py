@@ -40,7 +40,8 @@ class LiveSourceTest(unittest.TestCase):
         response = [
             {"name": "Central", "lineStatuses": [
                 {"statusSeverityDescription": "Good Service"},
-                {"statusSeverityDescription": "Minor Delays", "reason": "Incident"}]},
+                {"statusSeverityDescription": "Minor Delays", "reason": "Incident"},
+                {"statusSeverityDescription": "Part Closure", "reason": "Works"}]},
             {"name": "Victoria", "lineStatuses": []},
         ]
         with patch("services.together.live_briefing.request_json", return_value=response):
@@ -48,7 +49,8 @@ class LiveSourceTest(unittest.TestCase):
             self.assertIsNone(observed_at)
             self.assertEqual(data["good_lines"], [])
             self.assertEqual(data["issues"], [
-                {"line": "Central", "status": "Minor Delays", "reason": "Incident"}])
+                {"line": "Central", "status": "Minor Delays / Part Closure", "reason": "Incident / Works"}])
+            self.assertEqual(data["unknown_lines"], ["Victoria"])
             response.clear()
             with self.assertRaisesRegex(ValueError, "no usable"):
                 tfl_record(None)
