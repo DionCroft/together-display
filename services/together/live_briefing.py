@@ -95,11 +95,28 @@ def weather_record(latitude, longitude):
     return raw, stamp(observed)
 
 
+def tfl_active(report, now):
+    value = report.get("validityPeriods")
+    periods = [period for period in value if isinstance(period, dict)] if isinstance(value, list) else []
+    if not periods:
+        return True
+    for period in periods:
+        start = timestamp(period.get("fromDate"))
+        end = timestamp(period.get("toDate"))
+        if start is not None or end is not None:
+            if (start is None or start <= now) and (end is None or now < end):
+                return True
+        elif period.get("isNow") is not False:
+            return True
+    return False
+
+
 def tfl_record(api_key):
     url = f"{TFL_URL}?{urlencode({'app_key': api_key})}" if api_key else TFL_URL
     response = request_json(url)
     if not isinstance(response, list):
         raise ValueError("Unexpected TfL response")
+    now = utcnow()
     raw = {"good_lines": [], "issues": [], "unknown_lines": []}
     for line in response:
         if not isinstance(line, dict):
@@ -112,7 +129,7 @@ def tfl_record(api_key):
             raw["unknown_lines"].append(name)
             continue
         statuses = [(text(item.get("statusSeverityDescription"), 64), text(item.get("reason"), 140))
-                    for item in reports if isinstance(item, dict)]
+                    for item in reports if isinstance(item, dict) and tfl_active(item, now)]
         statuses = [item for item in statuses if item[0] and item[0] != "Unknown"]
         issues = [(status, reason) for status, reason in statuses if status != "Good Service"]
         if issues:

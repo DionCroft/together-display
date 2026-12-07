@@ -55,6 +55,28 @@ class LiveSourceTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "no usable"):
                 tfl_record(None)
 
+    def test_only_current_tfl_validity_windows_count_as_disruptions(self):
+        def status(name, start, end, is_now):
+            return {"statusSeverityDescription": name, "validityPeriods": [
+                {"fromDate": stamp(NOW + timedelta(minutes=start)),
+                 "toDate": stamp(NOW + timedelta(minutes=end)), "isNow": is_now},
+            ]}
+
+        future = status("Planned Closure", 5, 20, False)
+        expired = status("Part Closure", -30, -5, False)
+        current = status("Minor Delays", -5, 5, False)
+        data = [
+            {"name": "Bakerloo", "lineStatuses": [future, {"statusSeverityDescription": "Good Service"}]},
+            {"name": "Central", "lineStatuses": [expired, current]},
+            {"name": "Jubilee", "lineStatuses": [future]},
+        ]
+        with patch("services.together.live_briefing.request_json", return_value=data), \
+                patch("services.together.live_briefing.utcnow", return_value=NOW):
+            result, _ = tfl_record(None)
+        self.assertEqual(result["good_lines"], ["Bakerloo"])
+        self.assertEqual(result["issues"], [{"line": "Central", "status": "Minor Delays", "reason": ""}])
+        self.assertEqual(result["unknown_lines"], ["Jubilee"])
+
     def test_failure_preserves_actual_fetch_and_model_time(self):
         previous = {"data": WEATHER, "fetched_at": stamp(NOW), "observed_at": stamp(NOW)}
         with patch("services.together.live_briefing.stamp", return_value=stamp(NOW + timedelta(minutes=1))):
