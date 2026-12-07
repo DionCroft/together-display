@@ -1,0 +1,338 @@
+#include <Arduino.h>
+#include <lvgl.h>
+#include "board.hpp"
+#include "board_client.hpp"
+#include "config.hpp"
+#include "environment.hpp"
+#include "lighting.hpp"
+
+namespace {
+BoardClient client;
+Lighting lamp;
+DisabledSensor environment;
+lv_obj_t *status, *notes, *notice, *entry, *keyboard, *weather, *travel, *demo;
+lv_obj_t *lampStatus, *powerButton, *powerLabel, *brightness, *temperature, *brightnessLabel, *temperatureLabel;
+unsigned boardChanges = ~0U;
+uint32_t updatedAt, lastUi;
+
+constexpr uint32_t Ink = 0x172731;
+constexpr uint32_t Paper = 0xF0F6F3;
+constexpr uint32_t Teal = 0x196654;
+
+lv_obj_t *label(lv_obj_t *parent, const char *text, const lv_font_t *font = &lv_font_montserrat_18) {
+    auto *item = lv_label_create(parent);
+    lv_obj_set_style_text_font(item, font, 0);
+    lv_obj_set_style_text_color(item, lv_color_hex(Ink), 0);
+    lv_label_set_text(item, text);
+    return item;
+}
+
+String displayText(const char *text) {
+    String result;
+    uint32_t position = 0;
+    while (text[position]) {
+        auto start = position;
+        auto codepoint = _lv_txt_encoded_next(text, &position);
+        lv_font_glyph_dsc_t glyph{};
+        if (codepoint == '\n' || lv_font_get_glyph_dsc(&lv_font_montserrat_18, &glyph, codepoint, 0))
+            result.concat(text + start, position - start);
+        else result += '?';
+    }
+    return result;
+}
+
+void setText(lv_obj_t *item, const String &value) {
+    if (value != lv_label_get_text(item)) lv_label_set_text(item, value.c_str());
+}
+
+void visible(lv_obj_t *obj, bool show) {
+    if (show) lv_obj_clear_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+}
+
+lv_obj_t *button(lv_obj_t *parent, const char *text, lv_event_cb_t callback, void *arg = nullptr) {
+    auto *item = lv_btn_create(parent);
+    lv_obj_set_height(item, 44);
+    lv_obj_set_style_bg_color(item, lv_color_hex(Teal), 0);
+    auto *caption = label(item, text);
+    lv_obj_set_style_text_color(caption, lv_color_white(), 0);
+    lv_obj_center(caption);
+    lv_obj_add_event_cb(item, callback, LV_EVENT_CLICKED, arg);
+    return item;
+}
+
+void layout(lv_obj_t *obj, lv_flex_flow_t flow, unsigned padding = 8) {
+    lv_obj_set_flex_flow(obj, flow);
+    lv_obj_set_style_pad_all(obj, padding, 0);
+    lv_obj_set_style_pad_gap(obj, 8, 0);
+}
+
+lv_obj_t *container(lv_obj_t *parent, lv_flex_flow_t flow, lv_coord_t height = LV_SIZE_CONTENT) {
+    auto *obj = lv_obj_create(parent);
+    lv_obj_set_size(obj, lv_pct(100), height);
+    lv_obj_set_style_bg_opa(obj, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(obj, 0, 0);
+    layout(obj, flow);
+    return obj;
+}
+
+lv_obj_t *paragraph(lv_obj_t *parent, const char *text) {
+    auto *item = label(parent, text);
+    lv_obj_set_width(item, lv_pct(100));
+    lv_label_set_long_mode(item, LV_LABEL_LONG_WRAP);
+    return item;
+}
+
+const char *personName(const char *id) {
+    if (!strcmp(id, TD_PERSON)) return TD_NAME;
+    if (!strcmp(id, TD_PARTNER)) return TD_PARTNER_NAME;
+    return id;
+}
+
+void noteAction(lv_event_t *event) {
+    auto *action = static_cast<const char *>(lv_event_get_user_data(event));
+    auto *card = lv_obj_get_parent(lv_obj_get_parent(lv_event_get_target(event)));
+    unsigned index = lv_obj_get_index(card);
+    JsonObjectConst note = client.board()["notes"][index].as<JsonObjectConst>();
+    if (note.isNull()) return;
+    bool archive = strcmp(action, "note.archive") == 0;
+    client.enqueue(action, note["note_id"] | "", archive ? (note["revision"] | int64_t(0)) : 0);
+}
+
+void refreshBoard() {
+    lv_obj_clean(notes);
+    auto board = client.board();
+    auto rows = board["notes"].as<JsonArrayConst>();
+    for (JsonObjectConst note : rows) {
+        auto *card = container(notes, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_bg_color(card, lv_color_white(), 0);
+        lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(card, 8, 0);
+        const char *author = note["author_id"] | "";
+        paragraph(card, (String(personName(author)) + "  |  " + localTime(note["created_at"] | "")).c_str());
+        paragraph(card, displayText(note["body"] | "").c_str());
+        String acknowledgements;
+        for (JsonPairConst who : note["seen_at"].as<JsonObjectConst>()) {
+            if (who.value().isNull()) continue;
+            if (acknowledgements.length()) acknowledgements += ", ";
+            acknowledgements += personName(who.key().c_str());
+        }
+        if (acknowledgements.length()) paragraph(card, (String("Seen by ") + acknowledgements).c_str());
+        auto *actions = container(card, LV_FLEX_FLOW_ROW);
+        if (note["seen_at"][TD_PERSON].isNull())
+            button(actions, "Seen", noteAction, const_cast<char *>("note.seen"));
+        if (!strcmp(TD_PERSON, author))
+            button(actions, "Archive", noteAction, const_cast<char *>("note.archive"));
+    }
+    if (rows.size() == 0) paragraph(notes, board.isNull() ? "Waiting for shared board" : "No pinned notes");
+    for (JsonObjectConst request : client.pending()) {
+        String text = "Queued | ";
+        text += displayText(request["body"] | (request["operation"] | ""));
+        paragraph(notes, text.c_str());
+    }
+    setText(notice, client.notice());
+}
+
+void pin() {
+    if (client.enqueue("note.create", lv_textarea_get_text(entry))) {
+        lv_textarea_set_text(entry, "");
+        visible(keyboard, false);
+    }
+}
+
+void boardView(lv_obj_t *page) {
+    layout(page, LV_FLEX_FLOW_COLUMN);
+    auto *controls = container(page, LV_FLEX_FLOW_ROW, 62);
+    entry = lv_textarea_create(controls);
+    lv_obj_set_flex_grow(entry, 1);
+    lv_obj_set_height(entry, 44);
+    lv_textarea_set_one_line(entry, true);
+    lv_textarea_set_max_length(entry, 160);
+    lv_textarea_set_placeholder_text(entry, "Write a note");
+    button(controls, "Pin", [](lv_event_t *) { pin(); });
+    auto *quick = container(page, LV_FLEX_FLOW_ROW, 58);
+    for (const char *text : {TD_QUICK_ONE, TD_QUICK_TWO}) {
+        if (*text) button(quick, displayText(text).c_str(), [](lv_event_t *event) {
+            client.enqueue("note.create", static_cast<const char *>(lv_event_get_user_data(event)));
+        }, const_cast<char *>(text));
+    }
+    notes = container(page, LV_FLEX_FLOW_COLUMN, 120);
+    lv_obj_set_flex_grow(notes, 1);
+    notice = paragraph(page, "");
+    keyboard = lv_keyboard_create(page);
+    lv_obj_set_size(keyboard, lv_pct(100), 155);
+    lv_keyboard_set_textarea(keyboard, entry);
+    visible(keyboard, false);
+    lv_obj_add_event_cb(entry, [](lv_event_t *) { visible(keyboard, true); }, LV_EVENT_CLICKED, nullptr);
+    lv_obj_add_event_cb(keyboard, [](lv_event_t *) { pin(); }, LV_EVENT_READY, nullptr);
+    lv_obj_add_event_cb(keyboard, [](lv_event_t *) { visible(keyboard, false); }, LV_EVENT_CANCEL, nullptr);
+}
+
+String age(const char *at) {
+    time_t fetched = utcTime(at);
+    if (!clockReady() || !fetched) return "age unavailable";
+    return String(long(std::max<time_t>(0, time(nullptr) - fetched) / 60)) + " min old";
+}
+
+bool isStale(JsonObjectConst source, const char *at) {
+    const auto fetched = utcTime(at);
+    return !strcmp(source["status"] | "", "stale")
+        || (clockReady() && fetched && time(nullptr) - fetched >= (source["stale_after_seconds"] | 0));
+}
+
+String sourceText(JsonObjectConst source, bool currentWeather) {
+    const char *fetched = source["fetched_at"] | "";
+    String output;
+    if (source["data"].isNull()) output = "Unavailable";
+    else if (isStale(source, fetched)) output = "Stale";
+    else if (!clockReady()) output = "Last saved reading";
+    if (*fetched) {
+        if (output.length()) output += '\n';
+        output += String("Fetched ") + localTime(fetched) + "  |  " + age(fetched);
+    }
+    if (const char *observed = source["observed_at"] | static_cast<const char *>(nullptr))
+        output += String("\nSource time ") + localTime(observed);
+    if (const char *reason = source["reason"] | static_cast<const char *>(nullptr))
+        output += String("\n") + displayText(reason);
+    if (currentWeather && !source["data"].isNull()) {
+        output += String("\n") + String(source["data"]["temperature_c"].as<float>(), 1) + " °C  |  "
+                + displayText(source["data"]["description"] | "");
+    } else if (!currentWeather) {
+        for (JsonObjectConst line : source["data"].as<JsonArrayConst>()) {
+            output += String("\n") + displayText(line["line"] | "") + "  |  " + displayText(line["status"] | "");
+        }
+    }
+    return output;
+}
+
+void briefingView(lv_obj_t *page) {
+    layout(page, LV_FLEX_FLOW_COLUMN, 14);
+    demo = paragraph(page, "DEMO BRIEFING");
+    visible(demo, false);
+    label(page, "Weather", &lv_font_montserrat_22);
+    weather = paragraph(page, "Unavailable");
+    label(page, "TfL line status", &lv_font_montserrat_22);
+    travel = paragraph(page, "Unavailable");
+}
+
+lv_obj_t *slider(lv_obj_t *page, int lo, int hi, int value, lv_event_cb_t callback) {
+    auto *area = container(page, LV_FLEX_FLOW_COLUMN, 44);
+    lv_obj_set_style_pad_top(area, 12, 0);
+    auto *control = lv_slider_create(area);
+    lv_obj_set_size(control, lv_pct(94), 20);
+    lv_slider_set_range(control, lo, hi);
+    lv_slider_set_value(control, value, LV_ANIM_OFF);
+    lv_obj_add_event_cb(control, callback, LV_EVENT_RELEASED, nullptr);
+    return control;
+}
+
+void roomView(lv_obj_t *page) {
+    layout(page, LV_FLEX_FLOW_COLUMN, 14);
+    label(page, "Room lighting", &lv_font_montserrat_22);
+    lampStatus = paragraph(page, "");
+    powerButton = button(page, "Turn on", [](lv_event_t *) { lamp.set(LampControl::Power, !lamp.state().power); });
+    powerLabel = lv_obj_get_child(powerButton, 0);
+    brightnessLabel = label(page, "Lamp brightness");
+    brightness = slider(page, 1, 100, 50, [](lv_event_t *e) {
+        lamp.set(LampControl::Brightness, lv_slider_get_value(lv_event_get_target(e)));
+    });
+    temperatureLabel = label(page, "White temperature");
+    temperature = slider(page, 153, 500, 300, [](lv_event_t *e) {
+        lamp.set(LampControl::Temperature, lv_slider_get_value(lv_event_get_target(e)));
+    });
+    if (hasScreenBrightness()) {
+        label(page, "Screen brightness");
+        slider(page, 12, 100, 78, [](lv_event_t *e) {
+            screenBrightness(lv_slider_get_value(lv_event_get_target(e)));
+        });
+    }
+    if (environment.reading().status == EnvironmentStatus::Disabled)
+        label(page, "Sensor not connected");
+}
+
+void refreshRoom() {
+    const LampState state = lamp.state();
+    const bool available = state.status == LampStatus::Connected || state.status == LampStatus::Simulation;
+    const bool dim = available && state.brightness > 0;
+    const bool warm = available && state.cool > 0 && state.warm > state.cool;
+    String detail;
+    switch (state.status) {
+    case LampStatus::Unconfigured: detail = "Bulb setup needed"; break;
+    case LampStatus::Reconnecting: detail = "Looking for room bulb"; break;
+    case LampStatus::Unavailable: detail = "Bulb unavailable"; break;
+    case LampStatus::Connected: detail = state.power ? "Hue connected · On" : "Hue connected · Off"; break;
+    case LampStatus::Simulation: detail = state.power ? "SIMULATED lamp · On" : "SIMULATED lamp · Off"; break;
+    }
+    if (available && state.model[0]) detail += String(" | ") + state.model;
+    if (available && state.firmware[0]) detail += String("  ") + state.firmware;
+    if (available && state.commandFailed) detail += "\nLast lamp command failed";
+    setText(lampStatus, detail);
+    setText(powerLabel, state.power ? "Turn off" : "Turn on");
+    visible(powerButton, available);
+    visible(brightnessLabel, dim);
+    visible(lv_obj_get_parent(brightness), dim);
+    visible(temperatureLabel, warm);
+    visible(lv_obj_get_parent(temperature), warm);
+    if (dim && !lv_slider_is_dragged(brightness)) lv_slider_set_value(brightness, state.brightness, LV_ANIM_OFF);
+    if (warm && !lv_slider_is_dragged(temperature)) {
+        lv_slider_set_range(temperature, state.cool, state.warm);
+        if (state.mired) lv_slider_set_value(temperature, state.mired, LV_ANIM_OFF);
+    }
+    if (warm) setText(temperatureLabel, state.mired
+        ? String("White temperature · ") + (1000000 / state.mired) + " K" : "White temperature · colour active");
+}
+
+void startUi() {
+    auto *root = lv_scr_act();
+    lv_obj_set_style_bg_color(root, lv_color_hex(Paper), 0);
+    layout(root, LV_FLEX_FLOW_COLUMN, 0);
+    auto *heading = container(root, LV_FLEX_FLOW_ROW, 52);
+    label(heading, TD_NAME, &lv_font_montserrat_28);
+    status = label(heading, "Starting");
+    auto *tabs = lv_tabview_create(root, LV_DIR_TOP, 48);
+    lv_obj_set_width(tabs, lv_pct(100));
+    lv_obj_set_flex_grow(tabs, 1);
+    boardView(lv_tabview_add_tab(tabs, "Board"));
+    briefingView(lv_tabview_add_tab(tabs, "Briefing"));
+    roomView(lv_tabview_add_tab(tabs, "Room"));
+}
+}
+
+void setup() {
+    Serial.begin(115200);
+    if (!startBoard()) {
+        Serial.println("Display initialization failed. Check PCB revision and PSRAM settings.");
+        return;
+    }
+    startUi();
+    client.begin();
+    lamp.begin();
+    Serial.println("Together Display ready | Sensor not connected");
+    updatedAt = millis();
+}
+
+void loop() {
+    if (!lv_disp_get_default()) { delay(1000); return; }
+    uint32_t now = millis();
+    lv_tick_inc(now - updatedAt);
+    updatedAt = now;
+    client.tick();
+    if (boardChanges != client.changes()) {
+        boardChanges = client.changes();
+        refreshBoard();
+    }
+    if (now - lastUi >= 300) {
+        lastUi = now;
+        String connection = client.online() ? "Connected" : "Offline";
+        if (!client.online() && !client.board().isNull())
+            connection += " · saved " + age(client.board()["generated_at"] | "");
+        setText(status, connection);
+        auto feed = client.feed();
+        visible(demo, feed["demo"] == true);
+        setText(weather, sourceText(feed["weather"].as<JsonObjectConst>(), true));
+        setText(travel, sourceText(feed["tfl"].as<JsonObjectConst>(), false));
+        refreshRoom();
+    }
+    lv_timer_handler();
+    delay(5);
+}

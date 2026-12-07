@@ -1,12 +1,16 @@
 # Hardware bring-up
 
-These are acceptance checks to perform, **not completed test results**.
+The order link resolves to AliExpress item [1005008214679682](https://www.aliexpress.com/item/1005008214679682.html). It matches the advertised Guition/Jingcai `ESP32-4848S040` family. The exact installed PCB revision and LCD flex remain unconfirmed. The candidate profile was derived from the manufacturer `4.0_LvglWidgets` Arduino demo in `4.0inch_ESP32-4848S040.zip`. The [vendor data pack](http://pan.jczn1688.com/directlink/1/ESP32%20module/4.0inch_ESP32-4848S040.zip) is also available as a [SpotPear mirror](https://cdn.static.spotpear.com/uploads/picture/learn/ESP32/ESP32-S3-4inch/4.0inch_ESP32-4848S040.zip). The inspected mirror archive SHA-256 is `4f3f5761897c0899899bef3e547bd21b44addf7fa4f7ab69c0e9e8a38170637e`.
 
-1. Identify both PCB revisions and obtain the matching schematic and vendor demonstration. Record supply requirements, processor/module, flash, PSRAM, LCD interface, touch controller and header pinout. Keep unsupported assignments unset.
-2. Run the matching vendor display/touch demonstration. Check orientation, touch calibration, backlight control and stable refresh before changing its framework or driver versions.
-3. Bring up the application with no sensor fitted. Confirm it reaches the message board and reports sensor absence without boot failure, retry loops or fabricated measurements.
-4. Test local Hue pairing on the actual bulb using a minimal BLE client. Exercise supported controls, save bonding information and verify recovery after independent display/bulb restarts and use of the phone app.
-5. Combine Wi-Fi messaging, BLE and display updates. Check UI responsiveness, reconnect behaviour, internal heap and PSRAM usage. Record versions and observed results.
-6. Add and validate the future sensor breakout only after its electrical and mechanical design gates are satisfied.
+The demo uses ST7701 RGB565 with a 16 MHz pixel clock, type-1 panel initialization over three-wire SPI, and GT911 touch polled over I²C on SDA GPIO19 and SCL GPIO45, with both axes flipped and no touch interrupt/reset GPIO. Active-high backlight is GPIO38. The rest of the display bus and timings are isolated in [board.cpp](../firmware/src/board.cpp). These are the vendor demo's values for that profile. A rear daughterboard has its own separate evidence gate.
 
-Relevant references: [Espressif Wi-Fi/BLE coexistence](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-guides/coexist.html), [ESP32-S3 Hue demonstration](https://github.com/MarcedForLife/hue-ble-presence-detector), [Hue BLE pairing guidance](https://www.home-assistant.io/integrations/hue_ble/).
+## Check both units before flashing
+
+1. Photograph the whole rear PCB of each display square-on, with the USB edge identified. Add close-ups where the model and revision silkscreen, ESP32 module marking, LCD flex part number, touch flex marking and all rear connector labels are legible. Include the AliExpress order's selected variant. Keep the photograph of the connector oriented to the USB edge and show the pin-1 mark or keyed side.
+2. Compare the exact revision, LCD and touch flex with the manufacturer pack. Request the corresponding schematic and demo if the markings differ or the flex cannot be identified. Record flash size, PSRAM type and the USB serial port. Back up factory flash with the matching flash size before replacing it.
+3. Power the matching factory demo over USB first. Check colour order, orientation, stable refresh and all four corners. Only after identification, build the repository's `guition-panel-check` and flash it explicitly with `pio run -d firmware -e guition-panel-check -t upload --upload-port COMx`. Check the four corner buttons and backlight. Then provision and flash `guition-4848s040`.
+4. Boot with the rear connector empty. Check Board, Briefing, brightness and **Sensor not connected**. Check stable render and touch with Wi-Fi, TLS and BLE active. Record boot log, free and minimum internal heap, PSRAM use and response to bridge restarts.
+5. Photograph the model/firmware screen or label of each Hue bulb and record BLE address type. Pair one bulb at a time using the [firmware instructions](../firmware/README.md). Check power and brightness readback, any white temperature control, and reconnect after separately power cycling bulb and display. Repeat with home internet disconnected and while the phone app is used.
+6. Before connecting anything to the rear header, complete the measurements in the [BME688 brief](../hardware/bme688-breakout/README.md).
+
+Physical evidence status for this delivery: neither display revision nor either Hue model was identified from the actual hardware. There are no measured electrical values, USB flashing results, pairings or independent power-cycle results.

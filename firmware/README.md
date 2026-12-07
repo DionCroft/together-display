@@ -1,13 +1,39 @@
-# Firmware implementation area
+# ESP32-S3 firmware
 
-This directory currently contains requirements only. There is no flashable firmware, confirmed board configuration or verified build command yet.
+The application uses Arduino-ESP32 2.0.17 on PlatformIO Espressif32 6.10.0, LVGL 8.3.11, NimBLE-Arduino 2.3.6 and ArduinoJson 7.4.2. Guition targets use Arduino_GFX v1.2.9 (commit `20d9ad25557e6d07668ad2192395a6058092af1c`) and TAMC_GT911 1.0.2. This keeps the Arduino/LVGL major versions and the panel API from Guition's demo. The demo archive bundled LVGL 8.3.0-dev and Arduino_GFX 1.2.9. The version-pinned application layout and driver profile are separate.
 
-Implement C++ firmware using the verified board's supported Arduino/ESP-IDF stack and LVGL. Pin a compatible dependency set after establishing the vendor demonstration baseline.
+| Environment | What it builds |
+| --- | --- |
+| `portable` | ESP32-S3 application with a no-op LVGL flush and no GPIO or touch assignments |
+| `guition-panel-check` | ST7701 + GT911 driver, 480 × 480 panel and four-corner touch test |
+| `guition-4848s040` | Full Board, Briefing and Room application with the candidate Guition panel profile |
 
-Separate board support, UI, message transport, local lighting and environmental readings behind clear interfaces. Keep network and BLE work asynchronous to the UI. The light controller should use the local BLE connection; internet availability must not gate ordinary local controls.
+From the repository root, with PlatformIO Core on PATH:
 
-Environmental sensing is **disabled by default**. Use the protocol states `disabled`, `not_connected`, `warming_up`, `ok`, `stale` and `error`, and represent unavailable values explicitly rather than as zero. A missing BME688 must never block boot or messaging. Demo data must be clearly labelled and separate from live state.
+```powershell
+$scratch = 'E:\Temp\viper\together-display-firmware'
+New-Item -ItemType Directory -Force $scratch | Out-Null
+$env:TEMP = $env:TMP = $env:TMPDIR = $scratch
+$env:PLATFORMIO_CORE_DIR = "$scratch\pio"
+$env:PLATFORMIO_BUILD_DIR = "$scratch\build"
+$env:PLATFORMIO_LIBDEPS_DIR = "$scratch\libdeps"
+pio run -d firmware -e portable -e guition-panel-check -e guition-4848s040
+```
 
-Expose only lighting controls supported by the selected bulb. Pairing, persistent bonds, state feedback and reconnection are part of the implementation; Bluetooth capability alone does not prove Hue compatibility.
+The physical profile is for the Guition `ESP32-4848S040` family from the manufacturer demo. Verify the actual units before selecting it. Follow the [hardware bring-up](../docs/hardware-bringup.md) sequence to identify the board, run its factory demo, and use the touch-check build.
 
-Follow the [bring-up checklist](../docs/hardware-bringup.md). Report host-side validation, successful firmware compilation and physical-device tests separately.
+## Configure each display
+
+Copy `include/device.local.example.hpp` to `include/device.local.hpp`. Set each display's name, matching broker device/board/location IDs, participant IDs, Wi-Fi credentials, TLS broker hostname and trusted CA PEM. Set quick reply text and POSIX timezone for the home. The SDK validates certificates and hostnames. It starts MQTT once an NTP clock is available. Before synchronization, local actions and cached values work, and age is labelled unavailable.
+
+On a freshly provisioned device, set `TD_FORMAT_STORAGE_IF_MISSING` to 1 for the first boot to initialize LittleFS if mounting fails. Set it back to 0 before later updates to preserve a damaged but potentially recoverable outbox. Stop if a previously provisioned device reports **Storage unavailable**. LittleFS holds the queued board requests and last board and feed snapshots. It writes when a user queues an operation, the result resolves it, a board revision advances or feed content changes. Brightness adjustments and lamp commands do not write flash. NimBLE manages the bond in NVS.
+
+The built-in LVGL Montserrat font provides basic Latin text and a fixed subset of other symbols. The keyboard covers basic Latin and common punctuation. A received glyph missing from the font, including most emoji, renders as `?`; the canonical note keeps the original UTF-8 text. The firmware defaults to `Sensor not connected` without wiring, an I²C environmental driver, or a BSEC dependency.
+
+## Local Hue commissioning
+
+Hue BLE here uses the community GATT reference [HueBLE, commit 85f6357b](https://github.com/flip-dots/HueBLE/tree/85f6357b68b1937fb45cb31036f608cd8838ceec) (MIT, Harvey Lelliott). Use the Hue app to make the exact nearby bulb discoverable for another Bluetooth controller. Use a BLE scanner near the single room bulb to confirm its discoverable address and address type. Set `TD_HUE_ADDRESS` and `TD_HUE_ADDRESS_TYPE` for that room. The driver uses a bounded local scan, connects to only that address, requests an encrypted bond and reads back power, brightness and optional white temperature. It reads device model and firmware where advertised over GATT. Temperature is shown only when the characteristic supports read/write and the bulb reports a valid minimum and maximum. Sliders send on release and queued lamp actions expire rapidly. If no bulb is configured, the UI displays setup needed. `TD_HUE_SIMULATED=1` explicitly selects labelled local simulation.
+
+For a changed or rejected bond, put the same bulb in pairing mode and retry first. If the local bond must be removed, use `TD_HUE_FORGET_BOND=1` for a single provisioning boot. The driver removes only the configured local bond and stops. Restore the setting to 0, reflash and recommission. This procedure does not reset the bulb. A bulb with a rotating address may require a different commissioning method depending on how its identity resolves after bonding. Verify the exact model and reconnection before routine use.
+
+After pairing, pull internet access, confirm all available lamp controls, then restore Wi-Fi and exercise messages while changing the lamp. Power cycle the display alone and the bulb alone and record time to reconnection, model, firmware and interaction with the phone app. Use [Hue BLE pairing guidance](https://www.home-assistant.io/integrations/hue_ble/) and the [hardware checklist](../docs/hardware-bringup.md).

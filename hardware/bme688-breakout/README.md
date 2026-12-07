@@ -1,20 +1,25 @@
 # Future BME688 breakout
 
-**Planned hardware; no fabrication-ready design exists.** The first release must operate without this sensor. Show “Sensor not connected” when appropriate; reserve simulated readings for an explicitly labelled demo mode.
+Both first-release displays boot without this board and show **Sensor not connected**. This brief is a design gate for a later rear-mounted daughterboard.
 
-## Electrical design gates
+## Measurements before layout
 
-- Confirm the actual rear header, supply voltage, available current and occupied GPIOs from the board schematic and measurements. Display, touch, memory or optional peripherals may already use exposed signals.
-- Use a verified 3.3 V supply and 3.3 V I²C signalling for the bare sensor. If the chosen header supplies 5 V, provide appropriate regulation; never connect 5 V directly to the BME688 or assume its I/O is tolerant.
-- Follow Bosch's current reference circuit for VDD/VDDIO, grounding, local decoupling and CSB configuration. In I²C mode, tie CSB as specified; strap SDO deliberately for address `0x76` or `0x77`, without leaving it floating.
-- Size pull-ups for the complete bus, accounting for any already fitted. Verify bus sharing, connector orientation and labelled power/data pins before layout.
+| Item | Evidence to record for both displays |
+| --- | --- |
+| Source revision | PCB silkscreen and revision, ESP32/module markings and matching manufacturer schematic. |
+| Pin order and orientation | Number the header positions from the moulded pin-1 or keyed end. Take a square-on rear picture with the USB edge visible. Annotate the mating connector's face and cable direction. Verify every pin-to-net assignment with the schematic and continuity checks on an unpowered board. |
+| Power | Check ground continuity unpowered. Measure supply and idle logic levels against confirmed ground on USB power, including with the screen at full brightness. Record whether 5 V or 3.3 V is present, regulator current budget and spare current after the display and radios. |
+| GPIO and I²C | Determine which pins are available after RGB, panel initialization, GT911, SD, UART, audio, USB, PSRAM and boot strapping. Verify any existing I²C pull-ups and voltage, bus capacitance, address conflicts and resulting rise time before considering a shared bus. |
+| Mechanical | Measure connector pitch, connector height and insertion clearance, hole centre distances, screws and standoff height, enclosure wall depth and airflow opening. Use the USB edge as a reference. Include clearances to the LCD flex, switches, cable bend and ESP32 antenna keep-out. |
 
-## Mechanical and measurement requirements
+Leave supply, pin assignments and board dimensions blank until both revisions and the selected connector are verified. A vendor display pin configuration does not establish the rear header pinout.
 
-Measure mounting holes, standoffs, connector height and enclosure clearance before choosing the PCB outline. Keep the sensor ventilated and thermally separated from the display, regulator and ESP32; consider a projecting section, thermal slots or a short cable. Respect the display module's antenna keep-out. Follow Bosch's soldering, handling and contamination guidance.
+## Electrical and placement requirements
 
-A constant temperature offset does not establish valid humidity or gas measurements. Validate placement against an independent reference with the display at different brightness levels and after warm-up.
+Follow Bosch BME688 datasheet revision 1.3, including its I²C reference circuit. Use verified 3.3 V for VDD and VDDIO with the specified local decoupling. If the header supplies 5 V, use appropriate regulation and keep the sensor supply and I/O within Bosch limits. Tie CSB according to the I²C diagram and strap SDO to select `0x76` or `0x77`. Choose bus pull-ups for the verified bus and account for any existing ones. Document grounding, connector orientation and strain relief before layout.
 
-BME688 provides temperature, humidity, pressure and a gas response. IAQ/eCO₂ outputs require processing and suitable interpretation; it does not directly measure CO₂ or particulate matter. Evaluate BSEC target support, licence and state persistence when adding that software.
+Place the sensor at a ventilated edge with room around the port and separation from the warm display, backlight, ESP32 and regulator. Use enclosure vents and consider a projecting sensor section or short cable if the rear area is warm. Keep copper and the daughterboard clear of the ESP32 antenna region. Follow Bosch handling and contamination guidance, including protection from flux, solvents and enclosure off-gassing. Validate readings against an independent reference with the screen dim and bright after thermal stabilization.
 
-References: [Bosch product information](https://www.bosch-sensortec.com/en/products/environmental-sensors/gas-sensors/bme688), [full datasheet](https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bme688-ds000.pdf), [handling guidance](https://www.bosch-sensortec.com/media/boschsensortec/downloads/handling_soldering_mounting_instructions/bst-bme680-hs000.pdf), [Bosch BSEC2 library](https://github.com/boschsensortec/Bosch-BSEC2-Library).
+Represent absent, disabled, warming-up, stale and failed readings separately. Report measured temperature, humidity, pressure and gas resistance with units. Any gas-derived index requires its algorithm, calibration state and validity. The BME688 does not directly measure CO₂ or particulates. Evaluate BSEC and its licensing when the sensor is added.
+
+[Bosch BME688 datasheet](https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bme688-ds000.pdf) · [Bosch mounting and handling guidance](https://www.bosch-sensortec.com/media/boschsensortec/downloads/handling_soldering_mounting_instructions/bst-bme680-hs000.pdf)
