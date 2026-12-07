@@ -20,4 +20,4 @@ A single Arduino application task owns all LVGL calls. ESP-MQTT has its own work
 
 ## External integrations
 
-The [briefing adapter](discord-integration.md) reads structured data before Discord formatting. Each provider uses its own fetch and observation time and expiry. The optional live Discord adapter applies the same board commands and restricts them to the configured guild, channel and users. A Discord registration failure leaves the MQTT service running. Native Discord pins remain outside the initial release.
+The [briefing adapter](discord-integration.md) reads structured data before Discord formatting. The bridge can also fetch Open-Meteo and TfL directly in background workers and store the last successful source readings in SQLite. Each provider uses its own fetch and observation time and expiry. The optional live Discord adapter applies the same board commands and restricts them to the configured guild, channel and users. A Discord registration failure leaves the MQTT service running. Native Discord pins remain outside the initial release.

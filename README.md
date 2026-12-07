@@ -21,14 +21,26 @@ $python = "$scratch\venv\Scripts\python.exe"
 2. Select the note on B and click **Seen**. Both displays keep it pinned and A shows **Seen by B**.
 3. Click **Disconnect** on B, then **Restart bridge** on A. Click **Reconnect** on B. The same note and acknowledgement return. Click **Retry last request** on A to resend its original create ID. The board still shows one copy.
 4. To try offline composition, disconnect B, pin a second note, and reconnect. B shows it as queued until the bridge accepts it. To archive the original note, select it on A and click **Archive**.
-5. Open **Briefing** on either window for labelled fixture data. A shows fresh sources. B shows missing weather and stale TfL line status. **Room** has simulated lighting and reports **Sensor not connected**.
+5. Open **Briefing** on either window for live Open-Meteo weather and TfL line status. Both start with central London weather. A follows Central and Victoria, B follows Jubilee and Northern. **Room** has simulated lighting and reports **Sensor not connected**.
 
-Closing both windows stops the broker and bridge and removes that session's isolated scratch state. To repeat the persistence and reconnect sequence automatically, use:
+The briefing shows when each provider was fetched and the weather model time separately. A failed refresh leaves the last successful value marked stale, or shows unavailable until the first successful fetch. [Open-Meteo forecast API](https://open-meteo.com/en/docs) · [TfL Unified API](https://api-portal.tfl.gov.uk/)
+
+Copy [locations.example.json](examples/locations.example.json) to an ignored local file for the two homes. Set the public-facing weather label, latitude, longitude, timezone and selected TfL line names for each display. Open-Meteo receives the coordinates used for weather. City or neighbourhood coordinates are enough for this view.
+
+```powershell
+Copy-Item examples/locations.example.json locations.local.json
+& $python -m tools.demo --scratch $scratch --locations locations.local.json
+```
+
+Use `--fixtures` for the offline visual demo, or `--feed-dir <directory>` to use the existing Discord-Debrief structured exports. Closing both windows stops the broker and bridge and removes that session's isolated state.
+
+To verify the board over MQTT without provider access, or check live data on both displays, run:
 
 ```powershell
 $env:TOGETHER_TEST_SCRATCH = $scratch
 & $python -m unittest discover -s tests -v
 & $python -m tools.demo --verify --scratch $scratch
+& $python -m tools.demo --verify-live --scratch $scratch
 ```
 
 ## Use the real service and displays

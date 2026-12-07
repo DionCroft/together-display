@@ -294,8 +294,8 @@ class Window:
             t.label(parent, f"Fetched {updated} · {source['age_seconds'] // 60} min ago",
                     role="Muted", size="small", wraplength=345).pack(anchor="w", pady=(5, 0))
         if source["observed_at"]:
-            observed = self.local_time(source["observed_at"], "%H:%M %Z")
-            t.label(parent, f"Observed {observed}", role="Muted", size="small").pack(anchor="w")
+            observed = self.local_time(source["observed_at"], "%d %b %H:%M %Z")
+            t.label(parent, f"Model time {observed}", role="Muted", size="small").pack(anchor="w")
         if source["reason"]:
             t.label(parent, source["reason"], role="Warn", size="small", wraplength=345).pack(anchor="w")
 
@@ -308,7 +308,7 @@ class Window:
                 kind = "rain"
             elif any(word in words for word in ("clear", "sunny")):
                 kind = "sun"
-            else:
+            elif "cloud" in words or "overcast" in words:
                 kind = "cloud"
         icon = tk.Canvas(parent, width=44, height=40, borderwidth=0, highlightthickness=0, bg=t.palette.card)
         colors = {"s": t.palette.text, "m": t.palette.muted, "a": t.palette.accent}
@@ -324,6 +324,13 @@ class Window:
         self.feed_notice.pack_forget()
         if feed and feed["demo"]:
             self.feed_notice.configure(text="DEMO BRIEFING")
+            self.feed_notice.pack(fill="x", pady=(1, 4), before=self.weather_shell)
+        elif feed and feed.get("providers"):
+            providers = feed["providers"]
+            names = f"{providers['weather']} + {providers['tfl']}".upper()
+            if feed.get("weather_location"):
+                names = feed["weather_location"].upper() + "  ·  " + names
+            self.feed_notice.configure(text=names, wraplength=410)
             self.feed_notice.pack(fill="x", pady=(1, 4), before=self.weather_shell)
         for card in (self.weather, self.travel):
             for widget in card.winfo_children():

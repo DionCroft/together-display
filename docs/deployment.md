@@ -14,6 +14,8 @@ python -m venv .venv
     --db /var/lib/together/board.sqlite3 --feed-dir /var/lib/together/feeds
 ```
 
+Supply each device's `weather` name, latitude and longitude in the bridge configuration. Use `--live-briefing` in place of `--feed-dir` to let the bridge refresh Open-Meteo and TfL itself. `TOGETHER_TFL_APP_KEY` is optional.
+
 A supervisor can start that command after networking. For systemd, use a dedicated unprivileged `together` user, `WorkingDirectory=/opt/together-display`, `EnvironmentFile=/etc/together/bridge.env`, `StateDirectory=together`, and `Restart=on-failure`. Grant the feed exporter permission to replace source files and the bridge read access. Keep both home coordinates and all credentials in private deployment settings.
 
 Each display is provisioned separately using `firmware/include/device.local.hpp` with its own MQTT identity, Wi-Fi credentials, participant name and POSIX timezone. See the [firmware instructions](../firmware/README.md). Keep the resulting binaries private when credentials are compiled in. The demo already generates isolated credentials and does not need this provisioning.

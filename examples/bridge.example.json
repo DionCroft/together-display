@@ -5,7 +5,7 @@
   "tls": true,
   "ca": null,
   "devices": {
-    "display-a": {"person": "person-a", "location": "location-a", "name": "Person A", "timezone": "Europe/London", "lines": ["Central", "Victoria"]},
-    "display-b": {"person": "person-b", "location": "location-b", "name": "Person B", "timezone": "Europe/London", "lines": ["Jubilee", "Northern"]}
+    "display-a": {"person": "person-a", "location": "location-a", "name": "Person A", "timezone": "Europe/London", "weather": {"name": "Central London", "latitude": 51.5072, "longitude": -0.1276}, "lines": ["Central", "Victoria"]},
+    "display-b": {"person": "person-b", "location": "location-b", "name": "Person B", "timezone": "Europe/London", "weather": {"name": "Central London", "latitude": 51.5072, "longitude": -0.1276}, "lines": ["Jubilee", "Northern"]}
   }
 }

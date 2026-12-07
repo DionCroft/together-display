@@ -90,12 +90,16 @@ def source(record, ttl, convert, now):
 
 
 def visible_source(value, now=None):
+    now = now or utcnow()
     updated = timestamp(value["fetched_at"])
-    age = max(0, int(((now or utcnow()) - updated).total_seconds())) if updated else None
+    observed = timestamp(value.get("observed_at"))
+    age = max(0, int((now - updated).total_seconds())) if updated else None
     value = {**value, "age_seconds": age}
-    if value["data"] is not None and (value["reason"] or age is None or age >= value["stale_after_seconds"]):
+    elapsed = value["stale_after_seconds"]
+    source_old = observed is not None and (now - observed).total_seconds() >= elapsed
+    if value["data"] is not None and (value["reason"] or age is None or age >= elapsed or source_old):
         value["status"] = "stale"
-        value["reason"] = value["reason"] or "Update overdue"
+        value["reason"] = value["reason"] or ("Source time is old" if source_old else "Update overdue")
     return value
 
 
@@ -119,14 +123,16 @@ def load_record(path):
 
 
 class FeedPublisher:
-    def __init__(self, bridge, directory=None, demo=False):
-        self.bridge, self.directory, self.demo = bridge, directory, demo
+    def __init__(self, bridge, directory=None, demo=False, live=None):
+        self.bridge, self.directory, self.demo, self.live = bridge, directory, demo, live
         if demo:
             fixture_dir = Path(__file__).resolve().parents[2] / "contracts" / "fixtures"
             self.fixture = load_record(fixture_dir / "debrief-sources.json")
             self.initial = utcnow()
 
     def poll(self):
+        if self.live is not None:
+            self.live.poll()
         client, settings = self.bridge.client, self.bridge.settings
         if not client or not client.is_connected():
             return
@@ -136,6 +142,11 @@ class FeedPublisher:
             location = device["location"]
             weather = load_record(self.directory / (location + ".weather.json")) if self.directory else {}
             tfl = shared
+            weather_name = None
+            if self.live is not None:
+                weather, tfl, weather_name = self.live.records(location)
+            elif self.directory and isinstance(device.get("weather"), dict):
+                weather_name = text(device["weather"].get("name"), 40) or None
             if self.demo:
                 weather = {"data": self.fixture["weather"], "fetched_at": stamp(self.initial),
                            "observed_at": stamp(self.initial - timedelta(minutes=10))}
@@ -144,5 +155,9 @@ class FeedPublisher:
                     weather = {"error": "Demo source unavailable"}
                     tfl["fetched_at"] = stamp(self.initial - timedelta(minutes=35))
             payload = normalize(location, weather, tfl, device.get("lines", ()), now=now, demo=self.demo)
+            if self.live is not None or self.directory:
+                payload["providers"] = {"weather": "Open-Meteo", "tfl": "TfL"}
+            if weather_name:
+                payload["weather_location"] = weather_name
             if publish(client, settings.feed_topic(location), payload, True).rc:
                 LOG.warning("Could not enqueue briefing for %s", location)

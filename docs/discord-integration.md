@@ -2,6 +2,12 @@
 
 The inspected Discord-Debrief `main` was [eb54caa64fd6cb693f077035c89cb2b5c444d2d7](https://github.com/DionCroft/Discord-Debrief/tree/eb54caa64fd6cb693f077035c89cb2b5c444d2d7). In [london_brief_data.py](https://github.com/DionCroft/Discord-Debrief/blob/eb54caa64fd6cb693f077035c89cb2b5c444d2d7/london_brief_data.py), `collect_brief_data` calls `get_weather` and `get_tfl` and hands structured dictionaries to formatters. Weather exposes current temperature, description, relative humidity, wind and daily rainfall probability. TfL produces `good_lines` and `issues` with line, status and reason. Its status collector selects the first status reported for each line. The report also collects unrelated data and exits after delivery.
 
+## Live providers
+
+The simulator fetches the same Open-Meteo and TfL sources directly by default. It converts the provider responses to the collector's structured weather and TfL shapes before the existing feed adapter. It refreshes each distinct weather location every 15 minutes and the shared TfL feed every five minutes. Failed refreshes retry after one minute and retain the last successful payload and its original timestamp in SQLite. Live fetches run independently of the board. Set the optional server environment variable `TOGETHER_TFL_APP_KEY` if your TfL usage requires a registered key.
+
+Use `--live-briefing` on the bridge and supply the per-device `weather` field from [bridge.example.json](../examples/bridge.example.json). Use `--feed-dir` instead when Discord-Debrief runs the exporters below. The simulator accepts its own `--feed-dir` flag for the same input.
+
 ## Independent device export
 
 Review [0001-export-together-briefing.patch](../integrations/discord-debrief/0001-export-together-briefing.patch) against the inspected commit. From a separate local Discord-Debrief checkout:

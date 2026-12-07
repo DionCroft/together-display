@@ -1,0 +1,12 @@
+{
+  "display-a": {
+    "weather": {"name": "Central London", "latitude": 51.5072, "longitude": -0.1276},
+    "timezone": "Europe/London",
+    "lines": ["Central", "Victoria"]
+  },
+  "display-b": {
+    "weather": {"name": "Central London", "latitude": 51.5072, "longitude": -0.1276},
+    "timezone": "Europe/London",
+    "lines": ["Jubilee", "Northern"]
+  }
+}

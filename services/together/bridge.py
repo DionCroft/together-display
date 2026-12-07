@@ -8,6 +8,7 @@ from pathlib import Path
 from threading import Lock, Thread
 from time import monotonic, sleep
 
+from .briefing import FeedPublisher
 from .mqtt import Settings, close, connect, publish
 from .protocol import MAX_REQUEST, decode, stamp, uuid_id
 from .store import Board
@@ -73,13 +74,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--db", type=Path, required=True)
-    parser.add_argument("--feed-dir", type=Path)
-    parser.add_argument("--briefing-demo", action="store_true")
+    sources = parser.add_mutually_exclusive_group()
+    sources.add_argument("--feed-dir", type=Path, help="read Discord-Debrief source exports")
+    sources.add_argument("--briefing-demo", action="store_true", help="publish labelled fixtures on loopback")
+    sources.add_argument("--live-briefing", action="store_true", help="fetch live Open-Meteo and TfL data")
     parser.add_argument("--discord", type=Path, help="enable configured Discord command adapter")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    if args.briefing_demo and args.feed_dir:
-        parser.error("choose one briefing input")
     settings = Settings(**json.loads(args.config.read_text(encoding="utf-8-sig")))
     if args.briefing_demo and settings.tls:
         parser.error("demo briefing requires loopback demo MQTT")
@@ -88,10 +89,17 @@ def main():
         parser.error("set TOGETHER_MQTT_PASSWORD for the bridge MQTT account")
     bridge = Bridge(settings, args.db)
     bridge.board.prune()
+    live = None
+    if args.live_briefing:
+        from .live_briefing import LiveBriefing
+
+        try:
+            live = LiveBriefing(bridge.board, settings.devices.values())
+        except ValueError as exc:
+            parser.error(str(exc))
     bridge.start(password)
     try:
-        from .briefing import FeedPublisher
-        feeds = FeedPublisher(bridge, args.feed_dir, args.briefing_demo)
+        feeds = FeedPublisher(bridge, args.feed_dir, args.briefing_demo, live=live)
         if args.discord:
             from .discord_adapter import run
 
@@ -113,6 +121,8 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        if live is not None:
+            live.close()
         bridge.stop()
 
 
