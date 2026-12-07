@@ -1,0 +1,148 @@
+"""Normalize Discord-Debrief's structured sources before Discord formatting."""
+import logging
+import math
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from .mqtt import publish
+from .protocol import decode, stamp, utcnow
+
+LOG = logging.getLogger(__name__)
+WEATHER_TTL = 3600
+TFL_TTL = 900
+INPUT_LIMIT = 32768
+
+
+def timestamp(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+        return parsed if parsed.tzinfo else None
+    except ValueError:
+        return None
+
+
+def text(value, size):
+    return "".join(c if c.isprintable() else " " for c in value).strip()[:size] if isinstance(value, str) else ""
+
+
+def number(value, lo, hi):
+    if type(value) in (int, float) and lo <= value <= hi and math.isfinite(value):
+        return round(value, 1)
+    return None
+
+
+def weather_data(raw):
+    temp = number(raw.get("current_temp"), -100, 70)
+    description = text(raw.get("current_desc"), 64)
+    if temp is None or not description:
+        return None
+    return {"temperature_c": temp, "description": description,
+            "humidity_percent": number(raw.get("humidity"), 0, 100),
+            "wind_kph": number(raw.get("wind"), 0, 400),
+            "rain_probability_percent": number(raw.get("rain_chance_max"), 0, 100)}
+
+
+def tfl_data(raw, selected):
+    available = {}
+    good, issues = raw.get("good_lines"), raw.get("issues")
+    if not isinstance(good, list) or not isinstance(issues, list):
+        return None
+    for line in good:
+        name = text(line, 48)
+        if name:
+            available[name.casefold()] = ("Good Service", None)
+    for issue in issues:
+        if not isinstance(issue, dict):
+            continue
+        name = text(issue.get("line"), 48)
+        status = text(issue.get("status"), 64)
+        if name:
+            available[name.casefold()] = (status or "Unknown", text(issue.get("reason"), 140) or None)
+    if not any(status != "Unknown" for status, _ in available.values()):
+        return None
+    rows = []
+    for name in selected:
+        status, reason = available.get(name.casefold(), ("Unavailable", "No status for this line"))
+        rows.append({"line": name, "status": status, "reason": reason})
+    if not rows or all(row["status"] in ("Unknown", "Unavailable") for row in rows):
+        return None
+    return rows
+
+
+def source(record, ttl, convert, now):
+    raw = record.get("data")
+    fetched = timestamp(record.get("fetched_at"))
+    attempted = timestamp(record.get("attempted_at"))
+    observed = timestamp(record.get("observed_at"))
+    reason = text(record.get("error"), 96) or None
+    data = convert(raw) if isinstance(raw, dict) and fetched and fetched <= now + timedelta(minutes=5) else None
+    severity = "ok" if data is not None else "unavailable"
+    if severity == "unavailable":
+        reason = reason or "No usable source data"
+    value = {"status": severity, "fetched_at": stamp(fetched) if fetched else None,
+             "attempted_at": stamp(attempted) if attempted else None,
+             "observed_at": stamp(observed) if observed else None,
+             "stale_after_seconds": ttl, "reason": reason, "data": data}
+    current = visible_source(value, now)
+    return {key: current[key] for key in value}
+
+
+def visible_source(value, now=None):
+    updated = timestamp(value["fetched_at"])
+    age = max(0, int(((now or utcnow()) - updated).total_seconds())) if updated else None
+    value = {**value, "age_seconds": age}
+    if value["data"] is not None and (value["reason"] or age is None or age >= value["stale_after_seconds"]):
+        value["status"] = "stale"
+        value["reason"] = value["reason"] or "Update overdue"
+    return value
+
+
+def normalize(location, weather, tfl, lines, *, now=None, demo=False):
+    now = now or utcnow()
+    selected = list(dict.fromkeys(text(x, 48) for x in lines if text(x, 48)))[:8]
+    return {"schema_version": 1, "demo": demo, "location_id": location, "tfl_kind": "line_status",
+            "weather": source(weather, WEATHER_TTL, weather_data, now),
+            "tfl": source(tfl, TFL_TTL, lambda data: tfl_data(data, selected), now)}
+
+
+def load_record(path):
+    try:
+        with path.open("rb") as file:
+            record = decode(file.read(INPUT_LIMIT + 1), INPUT_LIMIT)
+        if record.get("schema_version") == 1:
+            return record
+    except (OSError, ValueError, RecursionError):
+        pass
+    return {"error": "Source file missing or invalid"}
+
+
+class FeedPublisher:
+    def __init__(self, bridge, directory=None, demo=False):
+        self.bridge, self.directory, self.demo = bridge, directory, demo
+        if demo:
+            fixture_dir = Path(__file__).resolve().parents[2] / "contracts" / "fixtures"
+            self.fixture = load_record(fixture_dir / "debrief-sources.json")
+            self.initial = utcnow()
+
+    def poll(self):
+        client, settings = self.bridge.client, self.bridge.settings
+        if not client or not client.is_connected():
+            return
+        now = utcnow()
+        shared = load_record(self.directory / "tfl.json") if self.directory else {}
+        for device in settings.devices.values():
+            location = device["location"]
+            weather = load_record(self.directory / (location + ".weather.json")) if self.directory else {}
+            tfl = shared
+            if self.demo:
+                weather = {"data": self.fixture["weather"], "fetched_at": stamp(self.initial),
+                           "observed_at": stamp(self.initial - timedelta(minutes=10))}
+                tfl = {"data": self.fixture["tfl"], "fetched_at": stamp(self.initial)}
+                if location == "location-b":
+                    weather = {"error": "Demo source unavailable"}
+                    tfl["fetched_at"] = stamp(self.initial - timedelta(minutes=35))
+            payload = normalize(location, weather, tfl, device.get("lines", ()), now=now, demo=self.demo)
+            if publish(client, settings.feed_topic(location), payload, True).rc:
+                LOG.warning("Could not enqueue briefing for %s", location)

@@ -1,7 +1,3 @@
-# Services boundary
+# Services
 
-Implementation is pending. Add the persistent Python bridge, SQLite data model, MQTT transport and Discord/debrief adapters here. Keep source normalization and board command handling independently testable.
-
-The bridge owns canonical note state; the broker carries snapshots and requests. A failure to publish must not discard the committed database change. Reconcile and republish on restart. Simulator/test modes must use explicit fake credentials and labelled fixtures, and must not send live Discord messages by default.
-
-See [architecture](../docs/architecture.md), [protocol](../docs/protocol.md) and [integration](../docs/discord-integration.md).
+Run the persistent bridge with `python -m services.together.bridge`. It owns the SQLite board database, ingests structured briefing data and publishes MQTT snapshots. The optional Discord adapter uses the same board store. See [deployment](../docs/deployment.md).

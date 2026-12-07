@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "weather": {
+    "current_desc": "Partly cloudy", "current_temp": 12.4, "feels_like": 10,
+    "humidity": 78, "wind": 14.2, "min": 5.5, "max": 13.0, "rain_chance_max": 35,
+    "daily_desc": "Partly cloudy", "max_wind": 22, "hourly": []
+  },
+  "tfl": {
+    "good_lines": ["Central", "Jubilee"],
+    "issues": [
+      {"line": "Victoria", "status": "Minor Delays", "reason": "Example disruption"},
+      {"line": "Northern", "status": "Part Closure", "reason": "Example engineering work"}
+    ]
+  }
+}

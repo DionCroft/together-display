@@ -1,0 +1,24 @@
+user bridge
+topic write together/v1/boards/shared-board/#
+topic write together/v1/feeds/location-a/snapshot
+topic write together/v1/feeds/location-b/snapshot
+topic read together/v1/devices/display-a/requests
+topic read together/v1/devices/display-b/requests
+topic read together/v1/devices/display-a/availability
+topic read together/v1/devices/display-b/availability
+topic write together/v1/devices/display-a/results
+topic write together/v1/devices/display-b/results
+
+user display-a
+topic read together/v1/boards/shared-board/#
+topic read together/v1/feeds/location-a/snapshot
+topic read together/v1/devices/display-a/results
+topic write together/v1/devices/display-a/requests
+topic write together/v1/devices/display-a/availability
+
+user display-b
+topic read together/v1/boards/shared-board/#
+topic read together/v1/feeds/location-b/snapshot
+topic read together/v1/devices/display-b/results
+topic write together/v1/devices/display-b/requests
+topic write together/v1/devices/display-b/availability
