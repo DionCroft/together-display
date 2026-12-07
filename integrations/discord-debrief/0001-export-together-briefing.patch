@@ -1,0 +1,125 @@
+diff --git a/london_brief_data.py b/london_brief_data.py
+index 0e163d5..dc32eb8 100644
+--- a/london_brief_data.py
++++ b/london_brief_data.py
+@@ -28,6 +28,7 @@ from datetime import datetime, timezone
+ from logging.handlers import RotatingFileHandler
+ from pathlib import Path
+ from typing import Any, Dict, List, Optional
++from urllib.parse import quote
+ 
+ import feedparser
+ import requests
+@@ -321,16 +322,19 @@ def describe_period(period: Dict[str, Any], compact: bool = False) -> str:
+ # DATA SOURCES
+ # =========================
+ 
+-def get_weather() -> Dict[str, Any]:
++def get_weather(
++    *, latitude: float = LONDON_LAT, longitude: float = LONDON_LON,
++    forecast_timezone: str = "Europe/London",
++) -> Dict[str, Any]:
+     url = (
+         "https://api.open-meteo.com/v1/forecast"
+-        f"?latitude={LONDON_LAT}&longitude={LONDON_LON}"
++        f"?latitude={latitude}&longitude={longitude}"
+         "&current=temperature_2m,relative_humidity_2m,apparent_temperature,"
+         "precipitation,rain,showers,snowfall,weather_code,wind_speed_10m"
+         "&hourly=temperature_2m,precipitation_probability,weather_code,wind_speed_10m"
+         "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,"
+         "weather_code,wind_speed_10m_max"
+-        "&timezone=Europe%2FLondon"
++        f"&timezone={quote(forecast_timezone, safe='')}"
+         "&forecast_days=1"
+     )
+ 
+@@ -354,6 +358,7 @@ def get_weather() -> Dict[str, Any]:
+         )
+ 
+     return {
++        "observed_at": current["time"] + ":00Z" if forecast_timezone == "UTC" and current.get("time") else None,
+         "current_desc": WEATHER_CODES.get(current["weather_code"], "Unknown"),
+         "current_temp": current["temperature_2m"],
+         "feels_like": current["apparent_temperature"],
+diff --git a/together_feed_export.py b/together_feed_export.py
+new file mode 100644
+index 0000000..f7da32a
+--- /dev/null
++++ b/together_feed_export.py
+@@ -0,0 +1,76 @@
++"""Export only device briefing sources. Run separately from the Discord report."""
++import argparse
++import json
++import logging
++import os
++import re
++from datetime import datetime, timezone
++from pathlib import Path
++from tempfile import NamedTemporaryFile
++
++from london_brief_data import get_tfl, get_weather
++
++LOG = logging.getLogger(__name__)
++
++
++def utcstamp():
++    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
++
++
++def publish_source(path, fetch, keep):
++    """Keep a failed attempt separate from any last successful observation."""
++    try:
++        raw = fetch()
++        if not keep(raw):
++            raise ValueError("empty or invalid source")
++    except Exception as exc:
++        LOG.warning("Source refresh failed for %s (%s)", path.name, type(exc).__name__)
++        try:
++            previous = json.loads(path.read_bytes())
++        except (OSError, ValueError):
++            previous = {}
++        record = {"schema_version": 1, "attempted_at": utcstamp(),
++                  "fetched_at": previous.get("fetched_at"), "observed_at": previous.get("observed_at"),
++                  "data": previous.get("data"), "error": "Provider refresh failed"}
++    else:
++        now = utcstamp()
++        record = {"schema_version": 1, "attempted_at": now, "fetched_at": now,
++                  "observed_at": raw.get("observed_at"), "data": raw, "error": None}
++    temporary = None
++    try:
++        with NamedTemporaryFile(dir=path.parent, delete=False) as file:
++            temporary = Path(file.name)
++            file.write(json.dumps(record, ensure_ascii=False, allow_nan=False).encode("utf-8"))
++        os.replace(temporary, path)
++    finally:
++        if temporary is not None:
++            temporary.unlink(missing_ok=True)
++    return record["error"] is None
++
++
++def main():
++    logging.basicConfig(level=logging.INFO)
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--directory", type=Path, required=True)
++    parser.add_argument("source", choices=("weather", "tfl"))
++    parser.add_argument("--location")
++    parser.add_argument("--lat", type=float)
++    parser.add_argument("--lon", type=float)
++    args = parser.parse_args()
++    args.directory.mkdir(parents=True, exist_ok=True)
++    if args.source == "tfl":
++        ok = publish_source(args.directory / "tfl.json", get_tfl,
++                            lambda raw: raw["good_lines"] or any(i["status"] != "Unknown" for i in raw["issues"]))
++    else:
++        if (not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", args.location or "")
++                or args.lat is None or not -90 <= args.lat <= 90
++                or args.lon is None or not -180 <= args.lon <= 180):
++            parser.error("weather needs --location, --lat and --lon")
++        ok = publish_source(args.directory / (args.location + ".weather.json"),
++                            lambda: get_weather(latitude=args.lat, longitude=args.lon, forecast_timezone="UTC"),
++                            lambda raw: type(raw["current_temp"]) in (int, float) and bool(raw["current_desc"]))
++    return 0 if ok else 1
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
