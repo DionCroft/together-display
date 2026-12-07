@@ -6,6 +6,7 @@ secrets.*
 *.pem
 *.key
 device.local.*
+!device.local.example.hpp
 locations.local.*
 
 # Runtime state, logs and databases

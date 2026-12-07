@@ -39,6 +39,15 @@ class DemoBroker(Broker):
             return topic in self.demo_reads.get(session.username, ())
         return await super()._topic_filtering(session, topic, action)
 
+    async def _publish_retained_messages_for_subscription(self, subscription, session):
+        topic, _qos = subscription
+        # Clean sessions receive retained data after an authorized SUBSCRIBE.
+        # aMQTT also attempts a reconnect sweep over all known topics; skip it
+        # when the session has no subscription, without yielding mid-sweep.
+        if (topic in self.demo_reads.get(session.username, ()) and
+                any(target is session for target, _ in self.subscriptions.get(topic, ()))):
+            await super()._publish_retained_messages_for_subscription(subscription, session)
+
 
 async def serve(settings: Settings, passwords, ready):
     reads = {"bridge": []}
