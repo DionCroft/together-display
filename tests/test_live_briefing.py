@@ -102,19 +102,24 @@ class LiveSourceTest(unittest.TestCase):
         with TemporaryDirectory(dir=os.environ.get("TOGETHER_TEST_SCRATCH")) as root:
             db = Board(Path(root) / "board.sqlite3", "shared-board", ("person-a", "person-b"))
             with patch("services.together.live_briefing.weather_record", return_value=(WEATHER, stamp())) as weather, \
-                    patch("services.together.live_briefing.tfl_record", return_value=(TFL, None)) as tfl:
+                    patch("services.together.live_briefing.tfl_record", return_value=(TFL, None)) as tfl, \
+                    patch("services.together.live_briefing.arrivals_record",
+                          return_value=({"arrivals": []}, None)) as arrivals:
                 live = LiveBriefing(db, DEVICES.values())
                 try:
                     end = monotonic() + 3
                     while monotonic() < end:
                         live.poll()
                         first, travel, _ = live.records("location-a")
-                        if first.get("data") and travel.get("data"):
+                        arrival = live.arrivals("location-a")
+                        if first.get("data") and travel.get("data") and arrival.get("data"):
                             break
                         sleep(0.01)
                     self.assertEqual(first["data"], WEATHER)
                     self.assertEqual(travel["data"], TFL)
                     self.assertEqual(live.records("location-b")[:2], (first, travel))
+                    self.assertEqual(live.arrivals("location-b"), arrival)
+                    self.assertEqual(arrival["data"], {"arrivals": []})
                 finally:
                     live.close()
                 restored = LiveBriefing(db, DEVICES.values())
@@ -123,6 +128,8 @@ class LiveSourceTest(unittest.TestCase):
                     self.assertEqual(restored.records("location-a")[:2], (first, travel))
                     weather.assert_called_once()
                     tfl.assert_called_once()
+                    arrivals.assert_called_once()
+                    self.assertEqual(restored.arrivals("location-b"), arrival)
                 finally:
                     restored.close()
 

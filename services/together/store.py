@@ -6,7 +6,9 @@ from contextlib import closing, contextmanager
 from datetime import timedelta
 from uuid import uuid4
 
-from .protocol import MAX_NOTES, MAX_SNAPSHOT, encode, result, stamp, utcnow, validate_request
+from .protocol import (
+    MAX_NOTES, MAX_REMINDERS, MAX_SNAPSHOT, encode, parse_utc, result, stamp, utcnow, validate_request,
+)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS board (
@@ -37,6 +39,12 @@ class Board:
         with self.transaction() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
+            db.execute("BEGIN IMMEDIATE")
+            columns = {column["name"] for column in db.execute("PRAGMA table_info(notes)")}
+            for name, definition in (("kind", "TEXT NOT NULL DEFAULT 'note'"), ("due_at", "TEXT"),
+                                     ("expires_at", "TEXT"), ("recipient", "TEXT")):
+                if name not in columns:
+                    db.execute(f"ALTER TABLE notes ADD COLUMN {name} {definition}")
             db.execute("INSERT OR IGNORE INTO board VALUES (?, 0, ?)", (self.id, stamp()))
 
     @contextmanager
@@ -45,6 +53,15 @@ class Board:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys=ON")
             yield db
+
+    def expire(self):
+        now = stamp()
+        with self.transaction() as db:
+            expired = db.execute("UPDATE notes SET archived_at=?, revision=revision+1 "
+                                 "WHERE board=? AND archived_at IS NULL AND expires_at<=?",
+                                 (now, self.id, now)).rowcount
+            if expired:
+                self.bump(db, now)
 
     def prune(self):
         with self.transaction() as db:
@@ -57,18 +74,24 @@ class Board:
                 reader.execute("BEGIN")
                 return self.snapshot(reader)
         board = db.execute("SELECT * FROM board WHERE id=?", (self.id,)).fetchone()
-        notes = []
+        groups = {"note": [], "status": [], "reminder": []}
         for row in db.execute("SELECT * FROM notes WHERE board=? AND archived_at IS NULL "
                               "ORDER BY created_at DESC, rowid DESC", (self.id,)):
             seen = dict.fromkeys(self.participants)
             seen.update((s["person"], s["seen_at"]) for s in db.execute(
                 "SELECT person, seen_at FROM seen WHERE note=?", (row["id"],))
                         if s["person"] in seen)
-            notes.append({"note_id": row["id"], "revision": row["revision"], "body": row["body"],
-                          "author_id": row["author"], "created_at": row["created_at"],
-                          "archived_at": None, "seen_at": seen})
+            item = {"note_id": row["id"], "revision": row["revision"], "body": row["body"],
+                    "author_id": row["author"], "created_at": row["created_at"],
+                    "archived_at": None, "seen_at": seen}
+            if row["kind"] != "note":
+                item["expires_at"] = row["expires_at"]
+            if row["kind"] == "reminder":
+                item.update(due_at=row["due_at"], recipient=row["recipient"] or "both")
+            groups[row["kind"]].append(item)
         return {"schema_version": 1, "board_id": self.id, "revision": board["revision"],
-                "generated_at": board["changed_at"], "notes": notes}
+                "generated_at": board["changed_at"], "notes": groups["note"],
+                "updates": groups["status"], "reminders": groups["reminder"]}
 
     def apply(self, req, principal, person):
         request_id = req.get("request_id")
@@ -95,21 +118,56 @@ class Board:
                        (*scope, digest, encode(reply).decode("utf-8")))
             return reply
 
+    def bump(self, db, now):
+        db.execute("UPDATE board SET revision=revision+1, changed_at=? WHERE id=?", (now, self.id))
+        return self.revision(db)
+
+    def revision(self, db):
+        return db.execute("SELECT revision FROM board WHERE id=?", (self.id,)).fetchone()[0]
+
+    def create(self, db, req, person, now):
+        operation = req["operation"]
+        kind = {"note.create": "note", "status.set": "status", "reminder.create": "reminder"}[operation]
+        due = expiry = recipient = None
+        at = stamp(now)
+        if kind == "status":
+            db.execute("UPDATE notes SET archived_at=?, revision=revision+1 "
+                       "WHERE board=? AND author=? AND kind='status' AND archived_at IS NULL",
+                       (at, self.id, person))
+            body, expiry = "Free to talk", stamp(now + timedelta(minutes=req["minutes"]))
+        else:
+            active = db.execute("SELECT count(*) FROM notes WHERE board=? AND kind=? "
+                                "AND archived_at IS NULL AND (expires_at IS NULL OR expires_at>?)",
+                                (self.id, kind, at)).fetchone()[0]
+            if active >= (MAX_NOTES if kind == "note" else MAX_REMINDERS):
+                return None, "board_full" if kind == "note" else "reminders_full"
+            body = req["body"]
+        if kind == "reminder":
+            when = parse_utc(req["due_at"]) if "due_at" in req else now + timedelta(minutes=req["delay_minutes"])
+            if not now < when <= now + timedelta(days=30):
+                return None, "invalid_due_time"
+            due, expiry = stamp(when), stamp(when + timedelta(days=1))
+            if req["target"] == "self":
+                recipient = person
+            elif req["target"] == "partner":
+                recipient = next(candidate for candidate in self.participants if candidate != person)
+        note = str(uuid4())
+        db.execute("INSERT INTO notes (board,id,revision,author,body,created_at,kind,due_at,expires_at,recipient) "
+                   "VALUES (?,?,1,?,?,?,?,?,?,?)", (self.id, note, person, body, at, kind, due, expiry, recipient))
+        return note, None
+
     def _apply(self, db, req, person):
-        now = stamp()
+        now = utcnow()
+        at = stamp(now)
         operation, request_id = req["operation"], req["request_id"]
-        if operation == "note.create":
-            active = db.execute("SELECT count(*) FROM notes WHERE board=? AND archived_at IS NULL",
-                                (self.id,)).fetchone()[0]
-            if active >= MAX_NOTES:
-                return result(request_id, error="board_full")
-            note = str(uuid4())
-            db.execute("INSERT INTO notes VALUES (?, ?, 1, ?, ?, ?, NULL)",
-                       (self.id, note, person, req["body"], now))
+        if operation in ("note.create", "status.set", "reminder.create"):
+            note, error = self.create(db, req, person, now)
+            if error:
+                return result(request_id, error=error)
         else:
             note = req["note_id"]
-            row = db.execute("SELECT * FROM notes WHERE board=? AND id=? AND archived_at IS NULL",
-                             (self.id, note)).fetchone()
+            row = db.execute("SELECT * FROM notes WHERE board=? AND id=? AND archived_at IS NULL "
+                             "AND (expires_at IS NULL OR expires_at>?)", (self.id, note, at)).fetchone()
             if row is None:
                 return result(request_id, error="note_not_pinned")
             if operation == "note.archive":
@@ -117,14 +175,15 @@ class Board:
                     return result(request_id, error="author_only")
                 if row["revision"] != req["expected_revision"]:
                     return result(request_id, error="revision_conflict")
-                db.execute("UPDATE notes SET archived_at=? WHERE id=?", (now, note))
+                db.execute("UPDATE notes SET archived_at=? WHERE id=?", (at, note))
             else:
-                added = db.execute("INSERT OR IGNORE INTO seen VALUES (?, ?, ?)",
-                                   (note, person, now)).rowcount
+                if row["kind"] == "reminder":
+                    if row["recipient"] and row["recipient"] != person:
+                        return result(request_id, error="reminder_for_other_home")
+                    if row["due_at"] > at:
+                        return result(request_id, error="reminder_not_due")
+                added = db.execute("INSERT OR IGNORE INTO seen VALUES (?, ?, ?)", (note, person, at)).rowcount
                 if not added:
-                    revision = db.execute("SELECT revision FROM board WHERE id=?", (self.id,)).fetchone()[0]
-                    return result(request_id, revision=revision, note_id=note)
+                    return result(request_id, revision=self.revision(db), note_id=note)
             db.execute("UPDATE notes SET revision=revision+1 WHERE id=?", (note,))
-        db.execute("UPDATE board SET revision=revision+1, changed_at=? WHERE id=?", (now, self.id))
-        revision = db.execute("SELECT revision FROM board WHERE id=?", (self.id,)).fetchone()[0]
-        return result(request_id, revision=revision, note_id=note)
+        return result(request_id, revision=self.bump(db, at), note_id=note)

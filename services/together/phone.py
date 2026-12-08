@@ -1,4 +1,4 @@
-"""A private LAN form that can only create notes through the bridge."""
+"""Private LAN forms for sending notes and scheduling shared reminders."""
 import hashlib
 import html
 import ipaddress
@@ -8,8 +8,10 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 from urllib.parse import parse_qs
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
-from .protocol import MAX_CHARS, uuid_id
+from .protocol import MAX_CHARS, MAX_REMINDER_CHARS, stamp, uuid_id
+from .routines import local_deadline
 
 TOKEN = re.compile(r"[A-Za-z0-9_-]{24,64}")
 MAX_FORM_BYTES = 2400
@@ -17,7 +19,7 @@ MAX_FORM_BYTES = 2400
 PAGE = """<!doctype html>
 <html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Together Display | Pin a note</title>
+<title>Together Display | {action}</title>
 <style>
   * {{box-sizing:border-box}}
   body {{margin:0;padding:1rem;background:#111b16;color:#ffe7b0;font:17px system-ui,sans-serif}}
@@ -29,19 +31,35 @@ PAGE = """<!doctype html>
   textarea {{display:block;width:100%;min-height:6rem;margin:.5rem 0 1rem;padding:.65rem;
             border:1px solid #c77d33;background:#2b1b13;color:#ffe7b0;font:inherit}}
   button {{padding:.7rem 1rem;min-height:44px;background:#f2b84b;color:#111b16;border:0}}
-  :is(textarea,button):focus-visible {{outline:2px solid #ffe7b0;outline-offset:3px}}
+  a {{color:#ffc45b}}
+  input,select {{display:block;width:100%;min-height:44px;margin:.4rem 0 1rem;font:inherit}}
+  :is(textarea,button,input,select,a):focus-visible {{outline:2px solid #ffe7b0;outline-offset:3px}}
   .notice {{color:{color};margin-bottom:1rem}}
 </style>
-<main><h1>Together Display</h1><p>Pin a note as {name}</p>{notice}
+<main><h1>Together Display</h1><p>{action} as {name}</p>{notice}
 <form method="post" action="{path}">
   <label for="body">Message</label>
   <textarea name="body" id="body" rows="4" maxlength="{limit}" required>{body}</textarea>
   <input type="hidden" name="request_id" value="{request_id}">
-  <button type="submit">Pin note</button>
-</form></main></html>
+  {schedule}
+  <button type="submit">{action}</button>
+</form>
+<p><a href="{other_path}">{other_action}</a></p>
+</main></html>
 """
 
+SCHEDULE = """<label for="due">Local time ({zone})</label>
+  <input name="due" id="due" type="datetime-local" required>
+  <label for="target">Show on</label>
+  <select name="target" id="target">
+    <option value="both">Both homes</option>
+    <option value="self">This home</option>
+    <option value="partner">Other home</option>
+  </select>"""
 ERRORS = {
+    "invalid_due_time": "Choose a future time within 30 days.",
+    "reminders_full": "The board has eight active reminders.",
+
     "board_full": "The board is full. Archive a note and try again.",
     "invalid_command": "Enter a message of up to 160 characters.",
     "request_id_reused": "The form has already been used. Try again.",
@@ -85,9 +103,16 @@ class PhoneForm(BaseHTTPRequestHandler):
     def show_form(self, name, status=200, notice="", body=""):
         color = "#86efac" if status == 200 else "#fca5a5"
         message = f'<p class="notice" role="status">{html.escape(notice)}</p>' if notice else ""
+        remind = self.path.startswith("/remind/")
+        zone = self.server.links[self.path][3]
+        other = "send" if remind else "remind"
         self.reply(status, PAGE.format(name=html.escape(name), notice=message, color=color,
                                        path=html.escape(self.path), body=html.escape(body),
-                                       limit=MAX_CHARS, request_id=uuid4()))
+                                       action="Schedule reminder" if remind else "Pin a note",
+                                       other_path=f"/{other}/{self.path.rsplit('/', 1)[-1]}",
+                                       other_action="Pin a note" if remind else "Schedule reminder",
+                                       schedule=SCHEDULE.format(zone=html.escape(zone.key)) if remind else "",
+                                       limit=MAX_REMINDER_CHARS if remind else MAX_CHARS, request_id=uuid4()))
 
     def do_GET(self):
         identity = self.server.links.get(self.path)
@@ -101,7 +126,9 @@ class PhoneForm(BaseHTTPRequestHandler):
         if identity is None:
             self.reply(404, "This message link is unavailable.", "text/plain")
             return
-        name, device, person = identity
+        name, device, person, zone = identity
+        remind = self.path.startswith("/remind/")
+        fields = {"request_id", "body", "due", "target"} if remind else {"request_id", "body"}
         try:
             size = int(self.headers.get("Content-Length", "0"))
             if (not 0 < size <= MAX_FORM_BYTES
@@ -111,16 +138,23 @@ class PhoneForm(BaseHTTPRequestHandler):
             if len(payload) != size:
                 raise ValueError("incomplete form")
             form = parse_qs(payload.decode("ascii"), errors="strict",
-                           strict_parsing=True, keep_blank_values=True, max_num_fields=2)
-            if form.keys() != {"request_id", "body"} or not uuid_id(form["request_id"][0]):
+                           strict_parsing=True, keep_blank_values=True, max_num_fields=len(fields))
+            if form.keys() != fields or not uuid_id(form["request_id"][0]):
                 raise ValueError("invalid form fields")
         except (ValueError, UnicodeError):
-            self.show_form(name, 400, "Enter a message of up to 160 characters and try again.")
+            self.show_form(name, 400, "Check the fields and try again.")
             return
         bridge = self.server.bridge
         body = form["body"][0].replace("\r\n", "\n")
         request = {"schema_version": 1, "device_id": device, "board_id": bridge.settings.board,
                    "request_id": form["request_id"][0], "operation": "note.create", "body": body}
+        if remind:
+            try:
+                due = local_deadline(form["due"][0], zone)
+            except ValueError as exc:
+                self.show_form(name, 400, str(exc), body)
+                return
+            request.update(operation="reminder.create", due_at=stamp(due), target=form["target"][0])
         try:
             result = bridge.board.apply(request, device, person)
             if result["status"] == "accepted":
@@ -130,9 +164,12 @@ class PhoneForm(BaseHTTPRequestHandler):
             self.show_form(name, 503, "The board is temporarily unavailable. Try again.", body)
             return
         if result["status"] == "accepted":
-            self.show_form(name, notice="Note pinned")
+            self.show_form(name, notice="Reminder scheduled" if remind else "Note pinned")
         else:
-            self.show_form(name, 409, ERRORS.get(result["error"], "The note could not be pinned."), body)
+            error = result["error"]
+            message = ("Enter a reminder of up to 80 characters and choose a home." if remind and error == "invalid_command"
+                       else ERRORS.get(error, "The request could not be saved."))
+            self.show_form(name, 409, message, body)
 
 
 class PhoneServer(HTTPServer):
@@ -153,7 +190,10 @@ class PhoneServer(HTTPServer):
         for key, token in tokens.items():
             device = bridge.settings.devices[key]
             principal = "phone-" + hashlib.sha256(key.encode()).hexdigest()[:24]
-            self.links[f"/send/{token}"] = (device.get("name", key), principal, device["person"])
+            zone = ZoneInfo(device.get("timezone", "Europe/London"))
+            identity = (device.get("name", key), principal, device["person"], zone)
+            self.links[f"/send/{token}"] = identity
+            self.links[f"/remind/{token}"] = identity
         super().__init__((address, port), PhoneForm)
 
     def start(self):

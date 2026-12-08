@@ -123,6 +123,7 @@ def main():
             Thread(target=discord_worker, name="discord", daemon=True).start()
         prune_at = monotonic() + 3600
         while True:
+            bridge.board.expire()
             bridge.send_state()
             feeds.poll()
             if monotonic() >= prune_at:

@@ -16,7 +16,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from .briefing import number, text, timestamp, weather_data
+from .briefing import commute_profile, number, text, timestamp, weather_data
 from .protocol import encode, stamp, utcnow
 
 LOG = logging.getLogger(__name__)
@@ -24,6 +24,7 @@ WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
 TFL_URL = "https://api.tfl.gov.uk/Line/Mode/tube,dlr,overground,elizabeth-line,tram/Status"
 WEATHER_INTERVAL = 900
 TFL_INTERVAL = 300
+ARRIVALS_INTERVAL = 30
 HTTP_TIMEOUT = 8
 HTTP_LIMIT = 256 * 1024
 WEATHER_CODES = {
@@ -145,6 +146,32 @@ def tfl_record(api_key):
     return raw, None
 
 
+def arrivals_record(api_key, stop, ids, direction):
+    query = {"direction": direction}
+    if api_key:
+        query["app_key"] = api_key
+    joined = ",".join(ids)
+    response = request_json(f"https://api.tfl.gov.uk/Line/{joined}/Arrivals/{stop}?{urlencode(query)}")
+    if not isinstance(response, list):
+        raise ValueError("Unexpected TfL arrivals response")
+    now = utcnow()
+    predictions = {}
+    for row in response:
+        if not isinstance(row, dict) or row.get("direction") != direction or row.get("lineId") not in ids:
+            continue
+        expected = timestamp(row.get("expectedArrival"))
+        destination = text(row.get("destinationName") or row.get("towards"), 48)
+        line = text(row.get("lineName") or row.get("lineId"), 24)
+        if not expected or not now < expected <= now + timedelta(hours=1) or not destination:
+            continue
+        vehicle = text(row.get("vehicleId"), 32)
+        key = (line, vehicle) if vehicle else (line, destination, stamp(expected))
+        entry = {"at": stamp(expected), "destination": destination, "line": line}
+        if key not in predictions or entry["at"] < predictions[key]["at"]:
+            predictions[key] = entry
+    return {"arrivals": sorted(predictions.values(), key=lambda row: row["at"])[:4]}, None
+
+
 def refresh(name, fetch, previous):
     try:
         data, observed = fetch()
@@ -181,14 +208,23 @@ class Job:
 class LiveBriefing:
     def __init__(self, store, devices):
         self.store = store
-        self.locations = {}
-        self.jobs = {"tfl": Job("TfL", partial(tfl_record, os.environ.get("TOGETHER_TFL_APP_KEY")), TFL_INTERVAL)}
+        self.locations, self.routes = {}, {}
+        api_key = os.environ.get("TOGETHER_TFL_APP_KEY")
+        self.jobs = {"tfl": Job("TfL", partial(tfl_record, api_key), TFL_INTERVAL)}
         for device in devices:
             name, latitude, longitude = weather_place(device)
             key = "weather:" + hashlib.sha256(encode([latitude, longitude])).hexdigest()
             if key not in self.jobs:
                 self.jobs[key] = Job("Open-Meteo", partial(weather_record, latitude, longitude), WEATHER_INTERVAL)
             self.locations[device["location"]] = (name, key)
+            commute = commute_profile(device)
+            if commute:
+                _, stop, ids, direction, _ = commute
+                route = "arrivals:" + hashlib.sha256(encode([stop, ids, direction])).hexdigest()
+                if route not in self.jobs:
+                    self.jobs[route] = Job("TfL arrivals", partial(arrivals_record, api_key, stop, ids, direction),
+                                           ARRIVALS_INTERVAL)
+                self.routes[device["location"]] = route
         with store.transaction() as db:
             db.execute("CREATE TABLE IF NOT EXISTS live_briefing (source TEXT PRIMARY KEY, record TEXT NOT NULL)")
             for row in db.execute("SELECT source, record FROM live_briefing").fetchall():
@@ -228,6 +264,12 @@ class LiveBriefing:
         name, key = self.locations[location]
         return (self.jobs[key].record or {"error": "Waiting for Open-Meteo"},
                 self.jobs["tfl"].record or {"error": "Waiting for TfL"}, name)
+
+    def arrivals(self, location):
+        key = self.routes.get(location)
+        if key is None:
+            return {}
+        return self.jobs[key].record or {"error": "Waiting for TfL arrivals"}
 
     def close(self):
         self.pool.shutdown(wait=False, cancel_futures=True)

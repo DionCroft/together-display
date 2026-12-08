@@ -14,20 +14,23 @@ from time import monotonic, sleep
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from services.together.briefing import tfl_group, timestamp
+from services.together.briefing import commute_profile, tfl_group, timestamp
 from services.together.display import Display
 from services.together.live_briefing import weather_place
 from services.together.mqtt import Settings, publish
 from services.together.phone import private_ipv4
 from services.together.protocol import utcnow
+from services.together.routines import clock_minutes
 from tools.connect_codes import wifi_codes
 
 LONDON = {"name": "Central London", "latitude": 51.5072, "longitude": -0.1276}
+STRATFORD = {"station": "Stratford", "stop": "940GZZLUSTD", "line_ids": ["central"],
+             "direction": "inbound", "direction_label": "Westbound"}
 DEVICES = {
     "display-a": {"person": "person-a", "location": "location-a", "name": "Display A",
-                  "timezone": "Europe/London", "lines": ["Central", "Victoria"], "weather": LONDON},
+                  "timezone": "Europe/London", "lines": ["Central", "Victoria"], "weather": LONDON, "commute": STRATFORD},
     "display-b": {"person": "person-b", "location": "location-b", "name": "Display B",
-                  "timezone": "Europe/London", "lines": ["Jubilee", "Northern"], "weather": LONDON},
+                  "timezone": "Europe/London", "lines": ["Jubilee", "Northern"], "weather": LONDON, "commute": STRATFORD},
 }
 
 
@@ -40,10 +43,17 @@ def configured_devices(path):
     devices = {}
     for identity, base in DEVICES.items():
         change = overrides.get(identity, {})
-        if not isinstance(change, dict) or change.keys() - {"weather", "timezone", "lines"}:
+        if not isinstance(change, dict) or change.keys() - {"weather", "timezone", "lines", "commute", "quiet_hours"}:
             raise ValueError(f"Invalid location fields for {identity}")
         device = {**base, **change}
         weather_place(device)
+        commute_profile(device)
+        if "quiet_hours" in device:
+            quiet = device["quiet_hours"]
+            if not isinstance(quiet, dict) or type(quiet.get("enabled", True)) is not bool:
+                raise ValueError(f"Invalid quiet hours for {identity}")
+            clock_minutes(quiet.get("start"))
+            clock_minutes(quiet.get("end"))
         lines = device["lines"]
         if (not isinstance(lines, list) or not 1 <= len(lines) <= 8
                 or any(not isinstance(line, str) or not 1 <= len(line.strip()) <= 48 for line in lines)):
@@ -66,6 +76,10 @@ def check_live(*displays):
                        and (utcnow() - timestamp(feed[key]["fetched_at"])).total_seconds() < 120
                        for key in ("weather", "tfl")):
                 return False
+            if display.settings.devices[display.identity].get("commute"):
+                commute = feed.get("commute") or {}
+                if commute.get("status") != "ok":
+                    return False
         return True
 
     try:
@@ -89,6 +103,10 @@ def check_live(*displays):
               f"(model {weather['observed_at']}, fetched {weather['fetched_at']}); "
               f"TfL {groups.count(0)} affected, {groups.count(1)} good, {groups.count(2)} unknown "
               f"(fetched {tfl['fetched_at']})", flush=True)
+        if feed.get("commute"):
+            value = feed["commute"]
+            print(f"{display.identity}: TfL arrivals at {value['station']} {value['direction']}, "
+                  f"{len(value['data'])} predictions (fetched {value['fetched_at']})", flush=True)
 
 
 def wait_until(condition, *displays, seconds=20):
@@ -168,6 +186,36 @@ def verify(settings, root, passwords, restart, live=False):
         wait_until(lambda: not a.inspect()[2], a, b)
         assert all(len(notes(d)) == 1 and notes(d)[0]["body"] == "See you later" for d in (a, b))
         print("Archived note stayed archived after a delayed retry", flush=True)
+
+        def routine(display, key):
+            return (display.inspect()[0] or {}).get(key, [])
+
+        availability = a.submit("status.set", minutes=60)
+        wait_until(lambda: len(routine(b, "updates")) == 1 and not a.inspect()[2], a, b)
+        update = routine(b, "updates")[0]
+        assert update["body"] == "Free to talk" and update["expires_at"] > update["created_at"]
+        b.submit("note.seen", note_id=update["note_id"])
+        wait_until(lambda: routine(a, "updates")[0]["seen_at"]["person-b"] and not b.inspect()[2], a, b)
+        a.queue(availability)
+        wait_until(lambda: not a.inspect()[2], a, b)
+        assert routine(b, "updates")[0]["note_id"] == update["note_id"]
+
+        reminder = b.submit("reminder.create", body="Put the kettle on", delay_minutes=5, target="both")
+        a.submit("reminder.create", body="Pick up the parcel", delay_minutes=15, target="partner")
+        wait_until(lambda: len(routine(a, "reminders")) == len(routine(b, "reminders")) == 2
+                   and not a.inspect()[2] and not b.inspect()[2], a, b)
+        assert {item["recipient"] for item in routine(b, "reminders")} == {"both", "person-b"}
+        a.stop()
+        b.stop()
+        restart()
+        a, b = device("display-a"), device("display-b")
+        b.queue(reminder)
+        a.start()
+        b.start()
+        wait_until(lambda: a.online and b.online and not b.inspect()[2], a, b)
+        assert routine(a, "updates")[0]["seen_at"]["person-b"]
+        assert len(routine(b, "reminders")) == 2
+        print("Free to talk, Seen and two targeted reminders survived restart and request retry", flush=True)
     finally:
         a.stop()
         b.stop()

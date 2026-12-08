@@ -8,6 +8,8 @@ PREFIX = "together/v1"
 MAX_REQUEST = 2048
 MAX_SNAPSHOT = 16384
 MAX_NOTES = 12
+MAX_REMINDERS = 8
+MAX_REMINDER_CHARS = 80
 MAX_OUTBOX = 8
 MAX_CHARS = 160
 MAX_BYTES = 640
@@ -64,6 +66,19 @@ def validate_body(body):
         return False
 
 
+def parse_utc(value):
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", value):
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def valid_minutes(value, maximum):
+    return type(value) is int and 1 <= value <= maximum
+
+
 def validate_request(req, device, board):
     if type(req.get("schema_version")) is not int or req["schema_version"] != 1:
         return "unsupported_schema"
@@ -76,6 +91,18 @@ def validate_request(req, device, board):
     if operation == "note.create":
         if req.keys() == fields | {"body"} and validate_body(req["body"]):
             return None
+    if operation == "status.set":
+        if req.keys() == fields | {"minutes"} and valid_minutes(req["minutes"], 180):
+            return None
+    if operation == "reminder.create":
+        fields |= {"body", "target"}
+        body = req.get("body")
+        if (validate_body(body) and len(body) <= MAX_REMINDER_CHARS
+                and req.get("target") in ("self", "partner", "both")):
+            if req.keys() == fields | {"due_at"} and parse_utc(req["due_at"]):
+                return None
+            if req.keys() == fields | {"delay_minutes"} and valid_minutes(req["delay_minutes"], 1440):
+                return None
     if operation == "note.seen":
         if req.keys() == fields | {"note_id"} and uuid_id(req["note_id"]):
             return None

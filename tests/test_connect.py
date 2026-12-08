@@ -1,12 +1,14 @@
 import os
 import re
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import urlopen
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from services.together.bridge import Bridge
 from services.together.mqtt import Settings
@@ -45,6 +47,19 @@ class PhoneTest(unittest.TestCase):
             self.assertIn("Note pinned", reply)
         notes = self.bridge.board.snapshot()["notes"]
         self.assertEqual([(n["author_id"], n["body"]) for n in notes], [("person-b", "Tea\nready")])
+
+    def test_phone_schedules_one_reminder_for_the_other_home(self):
+        self.url = self.url.replace("/send/", "/remind/")
+        page, _ = self.visit(self.token)
+        self.assertIn("Schedule reminder as Display B", page)
+        request = re.search(r'name="request_id" value="([^"]+)"', page)[1]
+        due = (datetime.now(ZoneInfo("Europe/London")) + timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M")
+        for _ in range(2):
+            reply, _ = self.visit(self.token, {"request_id": request, "body": "Put the bins out",
+                                              "due": due, "target": "partner"})
+            self.assertIn("Reminder scheduled", reply)
+        rows = self.bridge.board.snapshot()["reminders"]
+        self.assertEqual([(row["author_id"], row["recipient"]) for row in rows], [("person-b", "person-a")])
 
     def test_unknown_link_and_forged_sender_fail(self):
         form = {"request_id": str(uuid4()), "body": "wrong identity"}

@@ -1,12 +1,54 @@
 {
   "display-a": {
-    "weather": {"name": "Central London", "latitude": 51.5072, "longitude": -0.1276},
+    "weather": {
+      "name": "Central London",
+      "latitude": 51.5072,
+      "longitude": -0.1276
+    },
     "timezone": "Europe/London",
-    "lines": ["Central", "Victoria"]
+    "lines": [
+      "Central",
+      "Victoria"
+    ],
+    "commute": {
+      "station": "Stratford",
+      "stop": "940GZZLUSTD",
+      "line_ids": [
+        "central"
+      ],
+      "direction": "inbound",
+      "direction_label": "Westbound"
+    },
+    "quiet_hours": {
+      "enabled": true,
+      "start": "22:30",
+      "end": "07:00"
+    }
   },
   "display-b": {
-    "weather": {"name": "Central London", "latitude": 51.5072, "longitude": -0.1276},
+    "weather": {
+      "name": "Central London",
+      "latitude": 51.5072,
+      "longitude": -0.1276
+    },
     "timezone": "Europe/London",
-    "lines": ["Jubilee", "Northern"]
+    "lines": [
+      "Jubilee",
+      "Northern"
+    ],
+    "commute": {
+      "station": "Stratford",
+      "stop": "940GZZLUSTD",
+      "line_ids": [
+        "central"
+      ],
+      "direction": "inbound",
+      "direction_label": "Westbound"
+    },
+    "quiet_hours": {
+      "enabled": true,
+      "start": "22:30",
+      "end": "07:00"
+    }
   }
 }

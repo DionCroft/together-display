@@ -1,6 +1,7 @@
 """Normalize Discord-Debrief's structured sources before Discord formatting."""
 import logging
 import math
+import re
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from .protocol import decode, encode, stamp, utcnow
 LOG = logging.getLogger(__name__)
 WEATHER_TTL = 3600
 TFL_TTL = 900
+ARRIVALS_TTL = 90
 INPUT_LIMIT = 32768
 
 
@@ -145,9 +147,54 @@ def load_record(path):
     return {"error": "Source file missing or invalid"}
 
 
+def commute_profile(device):
+    cfg = device.get("commute")
+    if cfg is None:
+        return None
+    if isinstance(cfg, dict):
+        station = text(cfg.get("station"), 40)
+        stop = cfg.get("stop")
+        ids = cfg.get("line_ids")
+        direction = cfg.get("direction")
+        label = text(cfg.get("direction_label"), 20)
+        if (station and label and isinstance(stop, str) and re.fullmatch(r"[A-Z0-9]{5,24}", stop)
+                and isinstance(ids, list) and 1 <= len(ids) <= 3
+                and all(isinstance(i, str) and re.fullmatch(r"[a-z0-9-]{1,24}", i) for i in ids)
+                and direction in ("inbound", "outbound")):
+            return station, stop, tuple(dict.fromkeys(ids)), direction, label
+    raise ValueError(f"Invalid saved commute for {device['location']}")
+
+
+def commute_key(line):
+    return re.sub("[^a-z0-9]", "", line.casefold().removesuffix(" line"))
+
+
+def upcoming(values, now):
+    future = []
+    for train in values:
+        arrival = timestamp(train["at"])
+        if arrival and arrival > now:
+            future.append(train)
+            if len(future) == 2:
+                break
+    return future
+
+
+def commute_source(profile, record, line_status, now):
+    station, _, ids, _, label = profile
+    keys = {commute_key(i) for i in ids}
+    value = source(record, ARRIVALS_TTL, lambda raw: raw.get("arrivals"), now)
+    alerts = [{"line": row["line"], "status": row["status"]} for row in line_status["data"] or []
+              if commute_key(row["line"]) in keys]
+    return {**value, "station": station, "direction": label, "alerts": alerts,
+            "alerts_status": line_status["status"], "alerts_fetched_at": line_status["fetched_at"]}
+
+
 class FeedPublisher:
     def __init__(self, bridge, directory=None, demo=False, live=None):
         self.bridge, self.directory, self.demo, self.live = bridge, directory, demo, live
+        self.commutes = {device["location"]: commute_profile(device)
+                         for device in bridge.settings.devices.values()}
         if demo:
             fixture_dir = Path(__file__).resolve().parents[2] / "contracts" / "fixtures"
             self.fixture = load_record(fixture_dir / "debrief-sources.json")
@@ -182,5 +229,16 @@ class FeedPublisher:
                 payload["providers"] = {"weather": "Open-Meteo", "tfl": "TfL"}
             if weather_name:
                 payload["weather_location"] = weather_name
+            profile = self.commutes[location]
+            if profile:
+                arrivals = self.live.arrivals(location) if self.live is not None else {}
+                if self.demo:
+                    arrivals = {"fetched_at": stamp(self.initial), "data": {"arrivals": [
+                        {"destination": "Ealing Broadway", "line": "Central",
+                         "at": stamp(self.initial + timedelta(minutes=4))},
+                        {"destination": "West Ruislip", "line": "Central",
+                         "at": stamp(self.initial + timedelta(minutes=9))},
+                    ]}}
+                payload["commute"] = commute_source(profile, arrivals, payload["tfl"], now)
             if publish(client, settings.feed_topic(location), payload, True).rc:
                 LOG.warning("Could not enqueue briefing for %s", location)
