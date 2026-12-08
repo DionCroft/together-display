@@ -23,14 +23,20 @@ lv_obj_t *lampStatus, *powerButton, *powerLabel, *brightness, *temperature, *bri
 unsigned boardChanges = ~0U, remindersDue = 0;
 uint32_t updatedAt, lastUi;
 
-constexpr uint32_t Ink = 0x172731;
-constexpr uint32_t Paper = 0xF0F6F3;
-constexpr uint32_t Teal = 0x196654;
+constexpr uint32_t Screen = 0x111B16;
+constexpr uint32_t Header = 0x2B1B13;
+constexpr uint32_t Card = 0x3A2518;
+constexpr uint32_t Field = 0x241B15;
+constexpr uint32_t Text = 0xFFF0CF;
+constexpr uint32_t SoftText = 0xE6C899;
+constexpr uint32_t Amber = 0xF2B84B;
+constexpr uint32_t PressedAmber = 0xFFD78C;
+constexpr uint32_t ButtonText = 0x1A130A;
 
-lv_obj_t *label(lv_obj_t *parent, const char *text, const lv_font_t *font = &lv_font_montserrat_18) {
+lv_obj_t *label(lv_obj_t *parent, const char *text, const lv_font_t *font = &lv_font_montserrat_20) {
     auto *item = lv_label_create(parent);
     lv_obj_set_style_text_font(item, font, 0);
-    lv_obj_set_style_text_color(item, lv_color_hex(Ink), 0);
+    lv_obj_set_style_text_color(item, lv_color_hex(Text), 0);
     lv_label_set_text(item, text);
     return item;
 }
@@ -42,7 +48,7 @@ String displayText(const char *text) {
         auto start = position;
         auto codepoint = _lv_txt_encoded_next(text, &position);
         lv_font_glyph_dsc_t glyph{};
-        if (codepoint == '\n' || lv_font_get_glyph_dsc(&lv_font_montserrat_18, &glyph, codepoint, 0))
+        if (codepoint == '\n' || lv_font_get_glyph_dsc(&lv_font_montserrat_20, &glyph, codepoint, 0))
             result.concat(text + start, position - start);
         else result += '?';
     }
@@ -61,12 +67,26 @@ void visible(lv_obj_t *obj, bool show) {
 lv_obj_t *button(lv_obj_t *parent, const char *text, lv_event_cb_t callback, void *arg = nullptr) {
     auto *item = lv_btn_create(parent);
     lv_obj_set_height(item, 44);
-    lv_obj_set_style_bg_color(item, lv_color_hex(Teal), 0);
+    lv_obj_set_style_bg_color(item, lv_color_hex(Amber), 0);
+    lv_obj_set_style_bg_color(item, lv_color_hex(PressedAmber), LV_STATE_PRESSED);
+    lv_obj_set_style_opa(item, LV_OPA_COVER, LV_STATE_PRESSED);
     auto *caption = label(item, text);
-    lv_obj_set_style_text_color(caption, lv_color_white(), 0);
+    lv_obj_set_style_text_color(caption, lv_color_hex(ButtonText), 0);
     lv_obj_center(caption);
     lv_obj_add_event_cb(item, callback, LV_EVENT_CLICKED, arg);
     return item;
+}
+
+lv_obj_t *messageField(lv_obj_t *parent) {
+    auto *field = lv_textarea_create(parent);
+    lv_obj_set_style_bg_color(field, lv_color_hex(Field), 0);
+    lv_obj_set_style_text_color(field, lv_color_hex(Text), 0);
+    lv_obj_set_style_text_color(field, lv_color_hex(SoftText), LV_PART_TEXTAREA_PLACEHOLDER);
+    lv_obj_set_style_border_color(field, lv_color_hex(Amber), 0);
+    lv_obj_set_style_border_width(field, 1, 0);
+    lv_obj_set_style_pad_top(field, 8, 0);
+    lv_obj_set_style_pad_bottom(field, 8, 0);
+    return field;
 }
 
 void layout(lv_obj_t *obj, lv_flex_flow_t flow, unsigned padding = 8) {
@@ -174,7 +194,7 @@ void refreshBoard() {
     auto rows = board["notes"].as<JsonArrayConst>();
     for (JsonObjectConst note : rows) {
         auto *card = container(notes, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_style_bg_color(card, lv_color_white(), 0);
+        lv_obj_set_style_bg_color(card, lv_color_hex(Card), 0);
         lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(card, 8, 0);
         const char *author = note["author_id"] | "";
@@ -222,7 +242,7 @@ void pin() {
 void boardView(lv_obj_t *page) {
     layout(page, LV_FLEX_FLOW_COLUMN);
     auto *controls = container(page, LV_FLEX_FLOW_ROW, 62);
-    entry = lv_textarea_create(controls);
+    entry = messageField(controls);
     lv_obj_set_flex_grow(entry, 1);
     lv_obj_set_height(entry, 44);
     lv_textarea_set_one_line(entry, true);
@@ -269,7 +289,7 @@ void reminderView(lv_obj_t *page) {
     lv_dropdown_set_options(delayChoice, "In 5 min\nIn 15 min\nIn 30 min\nIn 1 hour\nIn 2 hours\nIn 24 hours");
     lv_dropdown_set_selected(delayChoice, 1);
     auto *compose = container(page, LV_FLEX_FLOW_ROW);
-    remindEntry = lv_textarea_create(compose);
+    remindEntry = messageField(compose);
     lv_obj_set_flex_grow(remindEntry, 1);
     lv_obj_set_height(remindEntry, 44);
     lv_textarea_set_one_line(remindEntry, true);
@@ -545,13 +565,30 @@ void connectView(lv_obj_t *page) {
 }
 
 void startUi() {
+    auto *display = lv_disp_get_default();
+    lv_disp_set_theme(display, lv_theme_default_init(display, lv_color_hex(Amber), lv_color_hex(SoftText),
+                                                    true, &lv_font_montserrat_20));
     auto *root = lv_scr_act();
-    lv_obj_set_style_bg_color(root, lv_color_hex(Paper), 0);
+    lv_obj_set_style_bg_color(root, lv_color_hex(Screen), 0);
     layout(root, LV_FLEX_FLOW_COLUMN, 0);
-    auto *heading = container(root, LV_FLEX_FLOW_ROW, 52);
+    auto *heading = container(root, LV_FLEX_FLOW_ROW, 56);
+    lv_obj_set_style_bg_color(heading, lv_color_hex(Header), 0);
+    lv_obj_set_style_bg_opa(heading, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_hor(heading, 14, 0);
+    lv_obj_set_flex_align(heading, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     label(heading, TD_NAME, &lv_font_montserrat_28);
-    status = label(heading, "Starting");
+    status = label(heading, "Starting", &lv_font_montserrat_18);
+    lv_obj_set_style_text_color(status, lv_color_hex(SoftText), 0);
     auto *tabs = lv_tabview_create(root, LV_DIR_TOP, 48);
+    lv_obj_set_style_bg_color(tabs, lv_color_hex(Screen), 0);
+    auto *rail = lv_tabview_get_tab_btns(tabs);
+    lv_obj_set_style_bg_color(rail, lv_color_hex(Header), LV_PART_MAIN);
+    lv_obj_set_style_text_color(rail, lv_color_hex(Text), LV_PART_ITEMS);
+    lv_obj_set_style_text_font(rail, &lv_font_montserrat_18, LV_PART_ITEMS);
+    lv_obj_set_style_bg_color(rail, lv_color_hex(Amber), LV_PART_ITEMS | LV_STATE_CHECKED);
+    lv_obj_set_style_bg_opa(rail, LV_OPA_COVER, LV_PART_ITEMS | LV_STATE_CHECKED);
+    lv_obj_set_style_text_color(rail, lv_color_hex(ButtonText), LV_PART_ITEMS | LV_STATE_CHECKED);
+    lv_obj_set_style_border_width(rail, 0, LV_PART_ITEMS | LV_STATE_CHECKED);
     lv_obj_set_width(tabs, lv_pct(100));
     lv_obj_set_flex_grow(tabs, 1);
     boardView(lv_tabview_add_tab(tabs, "Board"));
