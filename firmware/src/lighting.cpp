@@ -105,22 +105,39 @@ struct Connection {
     LampState lamp;
 };
 
-bool connectBulb(NimBLEClient &client, const NimBLEAddress &bulb, Connection &link, bool commissioning = false) {
-    if (!client.connect(bulb)) {
-        if (commissioning) Serial.printf("Hue could not open BLE connection (%d)\n", client.getLastError());
-        return false;
+bool openBulbLink(NimBLEClient &client, const NimBLEAddress &bulb, bool commissioning) {
+    constexpr int EstablishmentFailed = BLE_HS_ERR_HCI_BASE + BLE_ERR_CONN_ESTABLISHMENT;
+    const unsigned attempts = commissioning ? 3 : 1;
+    for (unsigned attempt = 1; attempt <= attempts; ++attempt) {
+        // Hue lamp controls and device metadata fit the default ATT MTU.
+        if (client.connect(bulb, true, false, false)) return true;
+        const int error = client.getLastError();
+        if (commissioning)
+            Serial.printf("Hue BLE connection attempt %u/%u failed (%d)\n", attempt, attempts, error);
+        // This worker owns the BLE central. Clear an unfinished attempt before
+        // retrying so the controller can accept a new connection request.
+        if (error == BLE_HS_EALREADY) client.cancelConnect();
+        else if (error != EstablishmentFailed && error != BLE_HS_ETIMEOUT) break;
+        if (attempt == attempts) break;
+        vTaskDelay(pdMS_TO_TICKS(600));
     }
+    return false;
+}
+
+HueSetupStatus connectBulb(NimBLEClient &client, const NimBLEAddress &bulb, Connection &link,
+                           bool commissioning = false) {
+    if (!openBulbLink(client, bulb, commissioning)) return HueSetupStatus::ConnectionFailed;
     auto *service = client.getService(ControlService);
     if (!service) {
         if (commissioning) Serial.println("Hue control service not found");
-        return false;
+        return HueSetupStatus::LampUnreadable;
     }
     const auto security = client.getConnInfo();
     if (!security.isEncrypted() || !security.isBonded()) client.secureConnection();
     const auto bonded = client.getConnInfo();
     if (!bonded.isEncrypted() || !bonded.isBonded()) {
         if (commissioning) Serial.printf("Hue encrypted bond rejected (%d)\n", client.getLastError());
-        return false;
+        return HueSetupStatus::BondRejected;
     }
     link.power = service->getCharacteristic(Power);
     link.brightness = service->getCharacteristic(Brightness);
@@ -130,13 +147,13 @@ bool connectBulb(NimBLEClient &client, const NimBLEAddress &bulb, Connection &li
     if (!link.lamp.cool) link.temperature = nullptr;
     if (!usable(link.power) || !readback(link.power, link.brightness, link.temperature, link.lamp)) {
         if (commissioning) Serial.println("Hue lamp state could not be read");
-        return false;
+        return HueSetupStatus::LampUnreadable;
     }
     auto *info = client.getService("180a");
     metadata(info, "2a24", link.lamp.model);
     metadata(info, "2a28", link.lamp.firmware);
     if (!link.lamp.firmware[0]) metadata(info, "2a26", link.lamp.firmware);
-    return true;
+    return HueSetupStatus::Idle;
 }
 
 void findBulbs(NimBLEScan &scan, HueSetup &setup, NimBLEAddress (&candidates)[MaxHueCandidates]) {
@@ -246,7 +263,7 @@ void Lighting::run() {
         xQueueOverwrite(setupStatus_, &setup);
     };
     if (!NimBLEDevice::init("Together Display")) {
-        showSetup(HueSetupStatus::Failed);
+        showSetup(HueSetupStatus::BluetoothUnavailable);
         return;
     }
     NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
@@ -261,10 +278,10 @@ void Lighting::run() {
 #endif
     auto *client = NimBLEDevice::createClient();
     if (!client) {
-        showSetup(HueSetupStatus::Failed);
+        showSetup(HueSetupStatus::BluetoothUnavailable);
         return;
     }
-    client->setConnectTimeout(4000);
+    client->setConnectTimeout(5000);
     auto *scan = NimBLEDevice::getScan();
     scan->setActiveScan(true);
     scan->setMaxResults(48);
@@ -285,13 +302,14 @@ void Lighting::run() {
                 showSetup(HueSetupStatus::NotFound);
             } else {
                 showSetup(HueSetupStatus::Choose);
-                if (xQueueReceive(setupRequests_, &request, pdMS_TO_TICKS(60000)) == pdPASS
+                if (xQueueReceive(setupRequests_, &request, pdMS_TO_TICKS(120000)) == pdPASS
                     && request.action == SetupAction::Pair && request.scan == setup.scan
                     && request.index < setup.count) {
                     showSetup(HueSetupStatus::Pairing);
                     const auto picked = candidates[request.index];
                     const bool bondedBefore = NimBLEDevice::isBonded(picked);
-                    if (connectBulb(*client, picked, link, true)) {
+                    const auto result = connectBulb(*client, picked, link, true);
+                    if (result == HueSetupStatus::Idle) {
                         connected = rememberBulb(picked);
                         if (connected) {
                             if (!target.isNull() && target != picked) NimBLEDevice::deleteBond(target);
@@ -302,7 +320,7 @@ void Lighting::run() {
                             showSetup(HueSetupStatus::StorageError);
                         }
                     } else {
-                        showSetup(HueSetupStatus::Failed);
+                        showSetup(result);
                     }
                     if (!connected && !bondedBefore) {
                         const auto identity = client->isConnected() ? client->getConnInfo().getIdAddress() : picked;
@@ -310,13 +328,13 @@ void Lighting::run() {
                         NimBLEDevice::deleteBond(identity);
                     }
                 } else {
-                    showSetup(HueSetupStatus::Idle);
+                    showSetup(HueSetupStatus::SelectionExpired);
                 }
             }
         } else if (!target.isNull()) {
             link.lamp.status = LampStatus::Reconnecting;
             report(link.lamp);
-            connected = connectBulb(*client, target, link);
+            connected = connectBulb(*client, target, link) == HueSetupStatus::Idle;
         }
 
         if (connected) {

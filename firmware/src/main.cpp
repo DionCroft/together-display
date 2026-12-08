@@ -569,7 +569,7 @@ void roomView(lv_obj_t *page) {
         label(page, "Sensor not connected");
 }
 
-void refreshHueSetup(const LampState &lampState) {
+const char *refreshHueSetup(const LampState &lampState) {
     const auto setup = lamp.setupState();
     const bool choosing = setup.status == HueSetupStatus::Choose;
     const bool busy = choosing || setup.status == HueSetupStatus::Scanning || setup.status == HueSetupStatus::Pairing;
@@ -581,21 +581,54 @@ void refreshHueSetup(const LampState &lampState) {
         visible(hueChoices[i], show);
         if (show) setText(lv_obj_get_child(hueChoices[i], 0), setup.names[i]);
     }
+    const char *headline = nullptr;
     const char *hint = "";
     switch (setup.status) {
     case HueSetupStatus::Idle:
         if (lampState.status == LampStatus::Unconfigured)
             hint = "Make the bulb discoverable in the Hue app, then tap Find Hue bulb.";
         break;
-    case HueSetupStatus::Scanning: hint = "Looking for nearby Hue bulbs…"; break;
-    case HueSetupStatus::Choose: hint = "Choose your room’s bulb."; break;
-    case HueSetupStatus::Pairing: hint = "Pairing with the selected bulb…"; break;
-    case HueSetupStatus::NotFound: hint = "No Hue bulbs found. Check power and Make Discoverable in the Hue app."; break;
-    case HueSetupStatus::Failed: hint = "Pairing failed. Make the bulb discoverable again and retry."; break;
-    case HueSetupStatus::StorageError: hint = "Could not save this bulb on the display."; break;
+    case HueSetupStatus::Scanning:
+        headline = "Looking for Hue bulbs";
+        break;
+    case HueSetupStatus::Choose:
+        headline = "Tap your bulb below";
+        break;
+    case HueSetupStatus::Pairing:
+        headline = "Connecting to your Hue bulb";
+        hint = "This can take a few seconds. Leave the bulb powered on.";
+        break;
+    case HueSetupStatus::NotFound:
+        headline = "No Hue bulbs found";
+        hint = "Check the bulb has power and tap Make Discoverable in the Hue app.";
+        break;
+    case HueSetupStatus::SelectionExpired:
+        headline = "Hue scan expired";
+        hint = "Tap Find Hue bulb to scan again.";
+        break;
+    case HueSetupStatus::BluetoothUnavailable:
+        headline = "Bluetooth could not start";
+        hint = "Try Find Hue bulb again.";
+        break;
+    case HueSetupStatus::ConnectionFailed:
+        headline = "Could not reach the Hue bulb";
+        hint = "Make it discoverable in the Hue app, then leave the app and try again.";
+        break;
+    case HueSetupStatus::BondRejected:
+        headline = "Hue pairing was rejected";
+        hint = "Open Make Discoverable again in the Hue app, then retry.";
+        break;
+    case HueSetupStatus::LampUnreadable:
+        headline = "Could not read lamp controls";
+        hint = "Check the selected device is your Bluetooth Hue bulb.";
+        break;
+    case HueSetupStatus::StorageError:
+        headline = "Could not save this bulb";
+        break;
     }
     visible(hueSetupHint, *hint);
     if (*hint) setText(hueSetupHint, hint);
+    return headline;
 }
 
 void refreshRoom() {
@@ -614,8 +647,8 @@ void refreshRoom() {
     if (available && state.model[0]) detail += String(" | ") + state.model;
     if (available && state.firmware[0]) detail += String("  ") + state.firmware;
     if (available && state.commandFailed) detail += "\nLast lamp command failed";
-    setText(lampStatus, detail);
-    refreshHueSetup(state);
+    const char *pairingStatus = refreshHueSetup(state);
+    setText(lampStatus, pairingStatus ? String(pairingStatus) : detail);
     setText(powerLabel, state.power ? "Turn off" : "Turn on");
     visible(powerButton, available);
     visible(scenes, dim);

@@ -6,7 +6,10 @@
 
 enum class LampStatus { Unconfigured, Reconnecting, Unavailable, Connected, Simulation };
 enum class LampControl { Power, Brightness, Temperature, Scene };
-enum class HueSetupStatus { Idle, Scanning, Choose, Pairing, NotFound, Failed, StorageError };
+enum class HueSetupStatus {
+    Idle, Scanning, Choose, Pairing, NotFound, SelectionExpired, BluetoothUnavailable,
+    ConnectionFailed, BondRejected, LampUnreadable, StorageError
+};
 constexpr unsigned MaxHueCandidates = 4;
 
 struct HueSetup {
