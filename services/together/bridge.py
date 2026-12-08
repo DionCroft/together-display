@@ -1,5 +1,6 @@
 """Persistent MQTT bridge process."""
 import argparse
+from base64 import b64encode
 import json
 import logging
 import os
@@ -10,6 +11,7 @@ from time import monotonic, sleep
 
 from .briefing import FeedPublisher
 from .mqtt import Settings, close, connect, publish
+from .photos import CHUNK_SIZE, MAX_PHOTO
 from .protocol import MAX_REQUEST, decode, stamp, uuid_id
 from .store import Board
 
@@ -23,6 +25,7 @@ class Bridge:
         self.board = Board(db, settings.board, [d["person"] for d in settings.devices.values()])
         self.lock = Lock()
         self.request_topics = {settings.device_topic(d, "requests"): d for d in settings.devices}
+        self.media_topics = {settings.device_topic(d, "photo-request"): d for d in settings.devices}
         self.client = None
 
     def start(self, password):
@@ -36,7 +39,7 @@ class Bridge:
         if reason.is_failure:
             LOG.warning("MQTT connection refused (%s)", reason)
             return
-        for topic in self.request_topics:
+        for topic in (*self.request_topics, *self.media_topics):
             client.subscribe(topic, qos=1)
         self.send_state(client)
 
@@ -50,6 +53,9 @@ class Bridge:
                     {"schema_version": 1, "online": True, "at": stamp()}, True)
 
     def received(self, client, _context, msg):
+        if msg.topic in self.media_topics and not msg.retain:
+            self.send_photo_chunk(client, msg)
+            return
         device = self.request_topics.get(msg.topic)
         if device is None or msg.retain:
             return
@@ -68,6 +74,24 @@ class Bridge:
         if reply["status"] == "accepted":
             self.send_state(client)
         publish(client, self.settings.device_topic(device, "results"), reply)
+
+
+    def send_photo_chunk(self, client, msg):
+        try:
+            request = decode(msg.payload, 256)
+        except (ValueError, RecursionError):
+            return
+        if request.keys() != {"note_id", "offset"} or not uuid_id(request["note_id"]):
+            return
+        offset = request["offset"]
+        if type(offset) is not int or not 0 <= offset < MAX_PHOTO or offset % CHUNK_SIZE:
+            return
+        try:
+            data = self.board.photo_chunk(request["note_id"], offset)
+        except sqlite3.Error:
+            return  # The requester retries after its own bounded timeout.
+        topic = self.settings.device_topic(self.media_topics[msg.topic], "photo-chunk")
+        publish(client, topic, {**request, "schema_version": 1, "data": b64encode(data).decode("ascii") if data else None})
 
 
 def main():

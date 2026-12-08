@@ -57,10 +57,11 @@ async def serve(settings: Settings, passwords, ready):
         request, result, presence = (settings.device_topic(device, n)
                                      for n in ("requests", "results", "availability"))
         feed = settings.feed_topic(config["location"])
-        reads[device] = [settings.board_topic, settings.bridge_status, result, feed]
-        reads["bridge"] += [request, presence]
-        writes[device] = [request, presence]
-        writes["bridge"] += [result, feed]
+        media, chunk = (settings.device_topic(device, n) for n in ("photo-request", "photo-chunk"))
+        reads[device] = [settings.board_topic, settings.bridge_status, result, feed, chunk]
+        reads["bridge"] += [request, presence, media]
+        writes[device] = [request, presence, media]
+        writes["bridge"] += [result, feed, chunk]
         wills[device] = presence
     broker = DemoBroker({"listeners": {"default": {"type": "tcp",
                                               "bind": f"127.0.0.1:{settings.port}",

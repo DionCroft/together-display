@@ -15,7 +15,7 @@ from services.together.mqtt import Settings
 from services.together.protocol import stamp
 from services.together.routines import QUIET_END, QUIET_START, SCENES, clock_minutes, local_deadline, quiet_active
 from tools.connect_codes import paint
-from tools.demo_theme import DARK, LIGHT, ScrollPane, Theme
+from tools.demo_theme import THEMES, ScrollPane, Theme
 
 WEATHER_PIXELS = {
     "sun": (".a...a.", "...a...", "..aaa..", "aaaaaaa", "..aaa..", "...a...", ".a...a."),
@@ -45,6 +45,12 @@ class Window:
             except (OSError, ValueError, TypeError, KeyError):
                 pass
         self.theme = Theme(root)
+        self.theme_name = self.quiet.get("theme", "Dark")
+        if self.theme_name not in THEMES:
+            self.theme_name = "Dark"
+        self.theme.apply(THEMES[self.theme_name])
+        self.photo_window = None
+        self.photo_job = None
         self.reminder_key = None
         self.notes_key = self.brief_key = self.commute_refresh = None
         self.last_notice = None
@@ -93,7 +99,7 @@ class Window:
         if self.display.identity == "display-a":
             t.button(controls, "Restart bridge", lambda: (self.directory / "restart").touch(),
                      "Rail").pack(side="left")
-        self.theme_button = t.button(controls, "Light", self.toggle_theme, "Rail")
+        self.theme_button = t.button(controls, "Theme", self.toggle_theme, "Rail")
         self.theme_button.pack(side="right")
 
     def build_pages(self):
@@ -214,6 +220,13 @@ class Window:
         t.button(controls, "Save", self.save_quiet, "Rail").pack(side="right")
         self.quiet_error = t.label(quiet, role="Warn", size="small", wraplength=360)
         self.quiet_error.pack(anchor="w")
+        shell, appearance = t.panel(pane.content, inset=10)
+        shell.pack(fill="x", pady=(0, 8))
+        t.label(appearance, "THEME", role="Accent", size="caption").pack(anchor="w")
+        self.theme_picker = ttk.Combobox(appearance, state="readonly", values=tuple(THEMES), width=12)
+        self.theme_picker.set(self.theme_name)
+        self.theme_picker.pack(anchor="w", pady=(3, 0))
+        self.theme_picker.bind("<<ComboboxSelected>>", lambda _: self.set_theme(self.theme_picker.get()))
         shell, environment = t.panel(pane.content, inset=13)
         shell.pack(fill="x")
         t.label(environment, "ENVIRONMENT", role="Accent", size="caption").pack(anchor="w")
@@ -222,6 +235,7 @@ class Window:
     def save_quiet(self):
         new = {key: value.get() for key, value in self.quiet_times.items()}
         new["enabled"] = self.quiet_enabled.get()
+        new["theme"] = self.theme_name
         try:
             if clock_minutes(new["start"]) == clock_minutes(new["end"]):
                 raise ValueError("Choose different start and end times")
@@ -344,8 +358,20 @@ class Window:
         self.power.configure(text="Turn off" if self.lamp_on else "Turn on")
 
     def toggle_theme(self):
-        self.theme.apply(LIGHT if self.theme.palette is DARK else DARK)
-        self.theme_button.configure(text="Light" if self.theme.palette is DARK else "Dark")
+        names = tuple(THEMES)
+        self.set_theme(names[(names.index(self.theme_name) + 1) % len(names)])
+
+    def set_theme(self, name):
+        self.theme_name = name
+        self.theme_picker.set(name)
+        self.theme.apply(THEMES[name])
+        self.quiet["theme"] = name
+        try:
+            temp = self.quiet_file.with_suffix(".tmp")
+            temp.write_text(json.dumps(self.quiet), encoding="utf-8")
+            temp.replace(self.quiet_file)
+        except OSError:
+            self.notice_text.set("Could not save theme")
         for pane in self.panes.values():
             pane.apply(self.theme)
         self.brief_key = self.commute_refresh = None
@@ -376,6 +402,64 @@ class Window:
                                else ["disabled"])
         own = note and data["author_id"] == self.display.person
         self.archive_button.state(["!disabled"] if own else ["disabled"])
+
+    def open_photo(self, note):
+        if self.photo_window is not None:
+            self.close_photo()
+        self.select(note["note_id"])
+        self.photo_id = note["note_id"]
+        self.display.open_photo(note)
+        window = self.photo_window = tk.Toplevel(self.root)
+        window.title("Together Display | Photo")
+        window.geometry(f"480x480+{self.root.winfo_x()}+{self.root.winfo_y()}")
+        window.transient(self.root)
+        window.protocol("WM_DELETE_WINDOW", self.close_photo)
+        frame = self.theme.frame(window, "Screen", padding=8)
+        frame.pack(fill="both", expand=True)
+        row = self.theme.frame(frame, "Screen")
+        row.pack(fill="x")
+        self.theme.button(row, "Back", self.close_photo, "Rail").pack(side="left")
+        self.photo_seen = None
+        if not note["seen_at"].get(self.display.person):
+            self.photo_seen = self.theme.button(row, "Seen", lambda: self.see_photo(note["note_id"]), "Primary")
+            self.photo_seen.pack(side="right")
+            self.photo_seen.state(["disabled"])
+        self.photo_label = self.theme.label(frame, "Loading photo", face="Screen")
+        self.photo_label.pack(expand=True)
+        self.photo_image = None
+        self.photo_tick()
+
+    def see_photo(self, note_id):
+        if self.submit("note.seen", note_id=note_id):
+            self.close_photo()
+
+    def close_photo(self):
+        self.display.close_photo()
+        if self.photo_window is not None:
+            if self.photo_job is not None:
+                self.photo_window.after_cancel(self.photo_job)
+                self.photo_job = None
+            self.photo_window.destroy()
+            self.photo_window = None
+
+    def photo_tick(self):
+        self.photo_job = None
+        status, path = self.display.photo_status()
+        if path is not None:
+            from PIL import Image, ImageTk
+            try:
+                with Image.open(path) as photo:
+                    photo.thumbnail((448, 400))
+                    self.photo_image = ImageTk.PhotoImage(photo)
+                self.photo_label.configure(text="", image=self.photo_image)
+                if self.photo_seen is not None:
+                    self.photo_seen.state(["!disabled"])
+            except (OSError, ValueError):
+                self.photo_label.configure(text="Could not open photo")
+        else:
+            self.photo_label.configure(text=status if self.display.online else "Photo waiting for connection")
+            if status == "Loading photo":
+                self.photo_job = self.photo_window.after(150, self.photo_tick)
 
     def on_note(self, operation):
         selected = self.rows.get(self.selected)
@@ -411,6 +495,8 @@ class Window:
         for widget in pane.content.winfo_children():
             widget.destroy()
         notes = (board or {}).get("notes", [])
+        if self.photo_window is not None and board and not any(note["note_id"] == self.photo_id for note in notes):
+            self.close_photo()
         updates = [row for row in (board or {}).get("updates", []) if timestamp(row["expires_at"]) > now]
         self.rows.clear()
         self.count.configure(text=f"{len(notes)} pinned")
@@ -435,6 +521,8 @@ class Window:
             for widget in (border, card, author_label, body, seen_label):
                 widget.bind("<Button-1>", lambda _, key=note_id: self.select(key))
             border.bind("<FocusIn>", lambda _, key=note_id: self.select(key))
+            if "photo" in note:
+                t.button(card, "Open photo", lambda item=note: self.open_photo(item), "Rail").pack(anchor="w", pady=3)
             self.rows[note_id] = (border, note)
         if not notes and not updates and not outbox:
             t.label(pane.content, "No pinned notes", role="Muted").pack(anchor="w", pady=13)

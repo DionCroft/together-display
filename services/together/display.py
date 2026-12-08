@@ -1,5 +1,7 @@
 """Simulator device with persistent board cache and FIFO request outbox."""
 import json
+from base64 import b64decode
+from hashlib import sha256
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
@@ -7,7 +9,8 @@ from time import monotonic
 from uuid import uuid4
 
 from .mqtt import close, connect, publish
-from .protocol import MAX_OUTBOX, MAX_SNAPSHOT, decode, encode, validate_request
+from .photos import CHUNK_SIZE, MAX_PHOTO
+from .protocol import MAX_OUTBOX, MAX_SNAPSHOT, decode, encode, uuid_id, validate_request
 
 
 class Display:
@@ -17,6 +20,10 @@ class Display:
         self.person = device["person"]
         self.results = settings.device_topic(identity, "results")
         self.reqs = settings.device_topic(identity, "requests")
+        self.photo_request = settings.device_topic(identity, "photo-request")
+        self.photo_chunk = settings.device_topic(identity, "photo-chunk")
+        self.photo_path = self.path.with_suffix(".jpg")
+        self.photo = None
         self.presence = settings.device_topic(identity, "availability")
         self.feed = settings.feed_topic(device["location"])
         self.lock = Lock()
@@ -55,7 +62,7 @@ class Display:
     def connected(self, client, _context, _flags, reason, _properties):
         if reason.is_failure:
             return
-        for topic in (self.results, self.settings.board_topic, self.settings.bridge_status, self.feed):
+        for topic in (self.results, self.settings.board_topic, self.settings.bridge_status, self.feed, self.photo_chunk):
             client.subscribe(topic, qos=1)
         publish(client, self.presence, {"schema_version": 1, "online": True}, True)
 
@@ -89,6 +96,8 @@ class Display:
         elif topic == self.feed and value != self.state["feed"]:
             self.state["feed"] = value
             self.save()
+        elif topic == self.photo_chunk:
+            self._photo_chunk(value)
         elif topic == self.results:
             if value["status"] not in ("accepted", "rejected"):
                 return
@@ -129,8 +138,68 @@ class Display:
                 raise
             self.notice = "Queued for server"
 
+    def open_photo(self, note):
+        meta = note.get("photo", {})
+        length, digest, note_id = meta.get("size"), meta.get("sha256"), note.get("note_id")
+        if (type(length) is not int or not 0 < length <= MAX_PHOTO
+                or not isinstance(digest, str) or len(digest) != 64 or not uuid_id(note_id)):
+            return
+        with self.lock:
+            state = self.photo = {"id": note_id, "length": length, "digest": digest, "content": bytearray(),
+                                  "attempts": 0, "next": 0, "status": "Loading photo"}
+            if self.photo_path.exists() and self.photo_path.stat().st_size == length:
+                cached = self.photo_path.read_bytes()
+                if sha256(cached).hexdigest() == digest:
+                    state["status"] = "Ready"
+
+    def photo_status(self):
+        with self.lock:
+            if self.photo is None:
+                return "", None
+            status = self.photo["status"]
+            return status, self.photo_path if status == "Ready" else None
+
+    def close_photo(self):
+        with self.lock:
+            self.photo = None
+
+    def _photo_chunk(self, response):
+        photo = self.photo
+        if (photo is None or photo["status"] != "Loading photo" or response.get("note_id") != photo["id"]
+                or response.get("offset") != len(photo["content"])):
+            return
+        data = response.get("data")
+        if not isinstance(data, str):
+            photo["status"] = "Photo unavailable"
+            return
+        chunk = b64decode(data, validate=True)
+        if len(chunk) != min(CHUNK_SIZE, photo["length"] - len(photo["content"])):
+            photo["status"] = "Invalid photo data"
+            return
+        photo["content"].extend(chunk)
+        photo["attempts"], photo["next"] = 0, 0
+        if len(photo["content"]) == photo["length"]:
+            if sha256(photo["content"]).hexdigest() != photo["digest"]:
+                photo["status"] = "Invalid photo data"
+                return
+            temp = self.photo_path.with_suffix(".photo.tmp")
+            try:
+                temp.write_bytes(photo["content"])
+                temp.replace(self.photo_path)
+                photo["status"] = "Ready"
+            except OSError:
+                photo["status"] = "Could not save photo"
+
     def tick(self):
         with self.lock:
+            photo = self.photo
+            if photo is not None and photo["status"] == "Loading photo" and monotonic() >= photo["next"]:
+                if photo["attempts"] >= 4:
+                    photo["status"] = "Photo download timed out"
+                elif self.online:
+                    publish(self.client, self.photo_request, {"note_id": photo["id"], "offset": len(photo["content"])})
+                    photo["attempts"] += 1
+                    photo["next"] = monotonic() + 2
             outbox = self.state["outbox"]
             if self.online and outbox and monotonic() >= self.next_send:
                 publish(self.client, self.reqs, outbox[0])

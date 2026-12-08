@@ -216,6 +216,36 @@ def verify(settings, root, passwords, restart, live=False):
         assert routine(a, "updates")[0]["seen_at"]["person-b"]
         assert len(routine(b, "reminders")) == 2
         print("Free to talk, Seen and two targeted reminders survived restart and request retry", flush=True)
+
+        from io import BytesIO
+        from PIL import Image
+        from services.together.photos import CHUNK_SIZE, prepare_photo
+        from services.together.store import Board
+
+        upload = BytesIO()
+        # Deterministic image content large enough to exercise multiple chunks.
+        Image.effect_noise((440, 440), 32).convert("RGB").save(upload, "PNG")
+        photo = prepare_photo(upload.getvalue())
+        assert len(photo.data) > CHUNK_SIZE
+        board = Board(root / "board.sqlite3", settings.board, (a.person, b.person))
+        req = {"schema_version": 1, "board_id": settings.board, "device_id": "discord-person-a",
+               "request_id": str(uuid4()), "operation": "note.create", "body": "A photo for you"}
+        pinned = board.apply(req, "discord-person-a", "person-a", photo=photo)
+        assert pinned["status"] == "accepted"
+        wait_until(lambda: any(n["note_id"] == pinned["note_id"] for n in notes(b)), a, b)
+        note = next(n for n in notes(b) if n["note_id"] == pinned["note_id"])
+        b.open_photo(note)
+        wait_until(lambda: b.photo_status()[1] is not None, a, b)
+        assert b.photo_status()[1].read_bytes() == photo.data
+        b.stop()
+        b.close_photo()
+        b.open_photo(note)
+        assert b.photo_status()[0] == "Ready"
+        b.start()
+        b.submit("note.seen", note_id=note["note_id"])
+        wait_until(lambda: next(n for n in notes(a) if n["note_id"] == pinned["note_id"])
+                   ["seen_at"]["person-b"], a, b)
+        print("Discord-style photo pin arrived in chunks, opened from cache offline and recorded Seen", flush=True)
     finally:
         a.stop()
         b.stop()

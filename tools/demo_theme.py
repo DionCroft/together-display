@@ -24,9 +24,13 @@ class Palette:
 DARK = Palette("#111b16", "#2b1b13", "#3a2518", "#4a3020", "#c77d33",
                "#ffe7b0", "#d8b982", "#f2b84b", "#86efac", "#ffd166", "#fca5a5",
                "#63351f", "#050302")
-LIGHT = Palette("#6f9650", "#e7b86d", "#ffdfa3", "#edc483", "#7a3e1f",
-                "#2e1a12", "#604023", "#7c3f1d", "#1d7438", "#915300", "#a93624",
-                "#d99558", "#4d2a16")
+PETAL = Palette("#f5eee9", "#f1dde4", "#fffaf3", "#f1e9f3", "#b89daf",
+                 "#2b1d31", "#594860", "#55366c", "#315942", "#734619", "#8c354b",
+                 "#e1d3ef", "#ddc8ce")
+FOCUS = Palette("#eaf0e8", "#dde9de", "#f8fbf6", "#e3ede4", "#95ab9b",
+                 "#182b24", "#3d554a", "#304e40", "#28523b", "#6a451c", "#833247",
+                 "#c5dec9", "#cedbd0")
+THEMES = {"Petal": PETAL, "Focus": FOCUS, "Dark": DARK}
 
 
 class Theme:
@@ -35,9 +39,10 @@ class Theme:
         self.style = ttk.Style(root)
         self.style.theme_use("clam")
         mono = font.nametofont("TkFixedFont", root=root).actual("family")
+        serif = "Georgia" if "Georgia" in font.families(root) else "TkDefaultFont"
         body = font.nametofont("TkDefaultFont", root=root).actual("family")
         self.fonts = {
-            "title": (mono, -22, "bold"), "clock": (mono, -26, "bold"),
+            "title": (serif, -22, "bold"), "clock": (mono, -26, "bold"),
             "heading": (mono, -18, "bold"), "caption": (mono, -13, "bold"),
             "small": (mono, -12), "body": (body, -16), "button": (mono, -15, "bold"),
             "large": (mono, -32, "bold"),

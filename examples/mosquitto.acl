@@ -8,8 +8,14 @@ topic read together/v1/devices/display-a/availability
 topic read together/v1/devices/display-b/availability
 topic write together/v1/devices/display-a/results
 topic write together/v1/devices/display-b/results
+topic read together/v1/devices/display-a/photo-request
+topic write together/v1/devices/display-a/photo-chunk
+topic read together/v1/devices/display-b/photo-request
+topic write together/v1/devices/display-b/photo-chunk
 
 user display-a
+topic write together/v1/devices/display-a/photo-request
+topic read together/v1/devices/display-a/photo-chunk
 topic read together/v1/boards/shared-board/#
 topic read together/v1/feeds/location-a/snapshot
 topic read together/v1/devices/display-a/results
@@ -17,6 +23,8 @@ topic write together/v1/devices/display-a/requests
 topic write together/v1/devices/display-a/availability
 
 user display-b
+topic write together/v1/devices/display-b/photo-request
+topic read together/v1/devices/display-b/photo-chunk
 topic read together/v1/boards/shared-board/#
 topic read together/v1/feeds/location-b/snapshot
 topic read together/v1/devices/display-b/results

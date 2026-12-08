@@ -6,6 +6,7 @@ from contextlib import closing, contextmanager
 from datetime import timedelta
 from uuid import uuid4
 
+from .photos import CHUNK_SIZE, MAX_EDGE, MAX_PHOTO
 from .protocol import (
     MAX_NOTES, MAX_REMINDERS, MAX_SNAPSHOT, encode, parse_utc, result, stamp, utcnow, validate_request,
 )
@@ -23,6 +24,10 @@ CREATE INDEX IF NOT EXISTS notes_current ON notes(board, archived_at, created_at
 CREATE TABLE IF NOT EXISTS seen (
     note TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
     person TEXT NOT NULL, seen_at TEXT NOT NULL, PRIMARY KEY(note, person)
+);
+CREATE TABLE IF NOT EXISTS photos (
+    note TEXT PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE,
+    width INTEGER NOT NULL, height INTEGER NOT NULL, digest TEXT NOT NULL, content BLOB NOT NULL
 );
 CREATE TABLE IF NOT EXISTS receipts (
     board TEXT NOT NULL, principal TEXT NOT NULL, request TEXT NOT NULL,
@@ -88,17 +93,37 @@ class Board:
                 item["expires_at"] = row["expires_at"]
             if row["kind"] == "reminder":
                 item.update(due_at=row["due_at"], recipient=row["recipient"] or "both")
+            if row["kind"] == "note":
+                media = db.execute("SELECT width,height,digest,length(content) AS size FROM photos WHERE note=?",
+                                   (row["id"],)).fetchone()
+                if media:
+                    item["photo"] = {"width": media["width"], "height": media["height"],
+                                     "size": media["size"], "sha256": media["digest"]}
             groups[row["kind"]].append(item)
         return {"schema_version": 1, "board_id": self.id, "revision": board["revision"],
                 "generated_at": board["changed_at"], "notes": groups["note"],
                 "updates": groups["status"], "reminders": groups["reminder"]}
 
-    def apply(self, req, principal, person):
+    def photo_chunk(self, note_id, offset):
+        with self.transaction() as db:
+            row = db.execute("SELECT substr(p.content, ?, ?) AS chunk FROM photos p "
+                             "JOIN notes n ON p.note=n.id WHERE n.board=? AND n.id=? AND n.archived_at IS NULL",
+                             (offset + 1, CHUNK_SIZE, self.id, note_id)).fetchone()
+        return row["chunk"] if row and row["chunk"] else None
+
+    def apply(self, req, principal, person, *, photo=None):
         request_id = req.get("request_id")
         error = validate_request(req, principal, self.id)
         if error or person not in self.participants:
             return result(request_id, error=error or "unknown_participant")
-        digest = hashlib.sha256(encode(req)).hexdigest()
+        signature = req
+        if photo is not None:
+            meta = photo.metadata()
+            if (req["operation"] != "note.create" or not 0 < meta["size"] <= MAX_PHOTO
+                    or not 0 < meta["width"] <= MAX_EDGE or not 0 < meta["height"] <= MAX_EDGE):
+                return result(request_id, error="invalid_photo")
+            signature = {**req, "photo": meta}
+        digest = hashlib.sha256(encode(signature)).hexdigest()
         scope = (self.id, principal, request_id)
         with self.transaction() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -110,6 +135,9 @@ class Board:
                 return json.loads(existing["result"])
             db.execute("SAVEPOINT operation")
             reply = self._apply(db, req, person)
+            if photo is not None and reply["status"] == "accepted":
+                db.execute("INSERT INTO photos VALUES (?,?,?,?,?)",
+                           (reply["note_id"], photo.width, photo.height, meta["sha256"], photo.data))
             if reply["status"] == "accepted" and len(encode(self.snapshot(db))) > MAX_SNAPSHOT:
                 db.execute("ROLLBACK TO operation")
                 reply = result(request_id, error="snapshot_full")
@@ -176,6 +204,7 @@ class Board:
                 if row["revision"] != req["expected_revision"]:
                     return result(request_id, error="revision_conflict")
                 db.execute("UPDATE notes SET archived_at=? WHERE id=?", (at, note))
+                db.execute("DELETE FROM photos WHERE note=?", (note,))
             else:
                 if row["kind"] == "reminder":
                     if row["recipient"] and row["recipient"] != person:
