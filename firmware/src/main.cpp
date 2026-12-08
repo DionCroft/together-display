@@ -23,6 +23,8 @@ unsigned quietStart = TD_QUIET_START_MINUTE, quietEnd = TD_QUIET_END_MINUTE, man
 unsigned appliedBrightness = 0;
 time_t nextRoutineAt = 0;
 lv_obj_t *lampStatus, *powerButton, *powerLabel, *brightness, *temperature, *brightnessLabel, *temperatureLabel;
+lv_obj_t *hueScanButton, *hueSetupHint, *hueChoices[MaxHueCandidates];
+uint32_t displayedHueScan;
 unsigned boardChanges = ~0U, remindersDue = 0;
 uint32_t updatedAt, lastUi;
 
@@ -515,6 +517,18 @@ void roomView(lv_obj_t *page) {
     }, LV_EVENT_VALUE_CHANGED, nullptr);
     label(page, "Room lighting", &lv_font_montserrat_22);
     lampStatus = paragraph(page, "");
+    hueScanButton = button(page, "Find Hue bulb", [](lv_event_t *) {
+        if (!lamp.scanHue()) setText(hueSetupHint, "Could not start the Bluetooth scan.");
+    });
+    hueSetupHint = paragraph(page, "");
+    for (uintptr_t index = 0; index < MaxHueCandidates; ++index) {
+        hueChoices[index] = button(page, "", [](lv_event_t *event) {
+            const auto candidate = reinterpret_cast<uintptr_t>(lv_event_get_user_data(event));
+            if (!lamp.pairHue(candidate, displayedHueScan)) setText(hueSetupHint, "Could not start pairing.");
+        }, reinterpret_cast<void *>(index));
+        lv_obj_set_width(hueChoices[index], lv_pct(100));
+        visible(hueChoices[index], false);
+    }
     powerButton = button(page, "Turn on", [](lv_event_t *) { lamp.set(LampControl::Power, !lamp.state().power); });
     powerLabel = lv_obj_get_child(powerButton, 0);
     brightnessLabel = label(page, "Lamp brightness");
@@ -555,6 +569,35 @@ void roomView(lv_obj_t *page) {
         label(page, "Sensor not connected");
 }
 
+void refreshHueSetup(const LampState &lampState) {
+    const auto setup = lamp.setupState();
+    const bool choosing = setup.status == HueSetupStatus::Choose;
+    const bool busy = choosing || setup.status == HueSetupStatus::Scanning || setup.status == HueSetupStatus::Pairing;
+    const bool showScan = !busy && lampState.status != LampStatus::Simulation;
+    visible(hueScanButton, showScan);
+    displayedHueScan = setup.scan;
+    for (unsigned i = 0; i < MaxHueCandidates; ++i) {
+        const bool show = choosing && i < setup.count;
+        visible(hueChoices[i], show);
+        if (show) setText(lv_obj_get_child(hueChoices[i], 0), setup.names[i]);
+    }
+    const char *hint = "";
+    switch (setup.status) {
+    case HueSetupStatus::Idle:
+        if (lampState.status == LampStatus::Unconfigured)
+            hint = "Make the bulb discoverable in the Hue app, then tap Find Hue bulb.";
+        break;
+    case HueSetupStatus::Scanning: hint = "Looking for nearby Hue bulbs…"; break;
+    case HueSetupStatus::Choose: hint = "Choose your room’s bulb."; break;
+    case HueSetupStatus::Pairing: hint = "Pairing with the selected bulb…"; break;
+    case HueSetupStatus::NotFound: hint = "No Hue bulbs found. Check power and Make Discoverable in the Hue app."; break;
+    case HueSetupStatus::Failed: hint = "Pairing failed. Make the bulb discoverable again and retry."; break;
+    case HueSetupStatus::StorageError: hint = "Could not save this bulb on the display."; break;
+    }
+    visible(hueSetupHint, *hint);
+    if (*hint) setText(hueSetupHint, hint);
+}
+
 void refreshRoom() {
     const LampState state = lamp.state();
     const bool available = state.status == LampStatus::Connected || state.status == LampStatus::Simulation;
@@ -572,6 +615,7 @@ void refreshRoom() {
     if (available && state.firmware[0]) detail += String("  ") + state.firmware;
     if (available && state.commandFailed) detail += "\nLast lamp command failed";
     setText(lampStatus, detail);
+    refreshHueSetup(state);
     setText(powerLabel, state.power ? "Turn off" : "Turn on");
     visible(powerButton, available);
     visible(scenes, dim);
