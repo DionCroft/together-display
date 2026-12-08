@@ -3,9 +3,10 @@
 #include <lvgl.h>
 #include "board.hpp"
 #include "board_client.hpp"
-#include "config.hpp"
+#include "device_config.hpp"
 #include "environment.hpp"
 #include "lighting.hpp"
+#include "ota.hpp"
 
 namespace {
 BoardClient client;
@@ -14,6 +15,7 @@ DisabledSensor environment;
 lv_obj_t *status, *notes, *notice, *entry, *keyboard, *weather, *travel, *demo;
 lv_obj_t *commute, *reminders, *remindEntry, *remindKeyboard, *target, *delayChoice, *remindNotice;
 lv_obj_t *scenes, *quietLabel, *quietButton;
+lv_obj_t *photoView, *photoCaption, *photoSeen, *picture;
 Preferences roomSettings;
 bool saveRoomSettings = false, quietEnabled = true;
 unsigned quietStart = TD_QUIET_START_MINUTE, quietEnd = TD_QUIET_END_MINUTE, manualBrightness = 78;
@@ -23,20 +25,24 @@ lv_obj_t *lampStatus, *powerButton, *powerLabel, *brightness, *temperature, *bri
 unsigned boardChanges = ~0U, remindersDue = 0;
 uint32_t updatedAt, lastUi;
 
-constexpr uint32_t Screen = 0x111B16;
-constexpr uint32_t Header = 0x2B1B13;
-constexpr uint32_t Card = 0x3A2518;
-constexpr uint32_t Field = 0x241B15;
-constexpr uint32_t Text = 0xFFF0CF;
-constexpr uint32_t SoftText = 0xE6C899;
-constexpr uint32_t Amber = 0xF2B84B;
-constexpr uint32_t PressedAmber = 0xFFD78C;
-constexpr uint32_t ButtonText = 0x1A130A;
+struct Palette {
+    uint32_t background, header, card, field, text, secondary, action, pressed, actionText, border;
+    bool dark;
+};
+constexpr Palette Palettes[] = {
+    {0xF5EEE9, 0xF1DDE4, 0xFFFAF3, 0xFFFAF3, 0x2B1D31, 0x594860, 0xE1D3EF, 0xD5BFE6, 0x2B1D31, 0x8A6784, false},
+    {0xEAF0E8, 0xDDE9DE, 0xF8FBF6, 0xF8FBF6, 0x182B24, 0x3D554A, 0xC5DEC9, 0xB5D2BC, 0x182B24, 0x688877, false},
+    {0x111B16, 0x2B1B13, 0x3A2518, 0x241B15, 0xFFF0CF, 0xE6C899, 0xF2B84B, 0xFFD78C, 0x1A130A, 0xF2B84B, true},
+};
+const Palette *palette = &Palettes[2];
+unsigned themeIndex = 2, requestedTheme = 2;
+lv_obj_t *tabs;
+bool redrawBriefing = false;
 
 lv_obj_t *label(lv_obj_t *parent, const char *text, const lv_font_t *font = &lv_font_montserrat_20) {
     auto *item = lv_label_create(parent);
     lv_obj_set_style_text_font(item, font, 0);
-    lv_obj_set_style_text_color(item, lv_color_hex(Text), 0);
+    lv_obj_set_style_text_color(item, lv_color_hex(palette->text), 0);
     lv_label_set_text(item, text);
     return item;
 }
@@ -67,11 +73,11 @@ void visible(lv_obj_t *obj, bool show) {
 lv_obj_t *button(lv_obj_t *parent, const char *text, lv_event_cb_t callback, void *arg = nullptr) {
     auto *item = lv_btn_create(parent);
     lv_obj_set_height(item, 44);
-    lv_obj_set_style_bg_color(item, lv_color_hex(Amber), 0);
-    lv_obj_set_style_bg_color(item, lv_color_hex(PressedAmber), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(item, lv_color_hex(palette->action), 0);
+    lv_obj_set_style_bg_color(item, lv_color_hex(palette->pressed), LV_STATE_PRESSED);
     lv_obj_set_style_opa(item, LV_OPA_COVER, LV_STATE_PRESSED);
     auto *caption = label(item, text);
-    lv_obj_set_style_text_color(caption, lv_color_hex(ButtonText), 0);
+    lv_obj_set_style_text_color(caption, lv_color_hex(palette->actionText), 0);
     lv_obj_center(caption);
     lv_obj_add_event_cb(item, callback, LV_EVENT_CLICKED, arg);
     return item;
@@ -79,10 +85,10 @@ lv_obj_t *button(lv_obj_t *parent, const char *text, lv_event_cb_t callback, voi
 
 lv_obj_t *messageField(lv_obj_t *parent) {
     auto *field = lv_textarea_create(parent);
-    lv_obj_set_style_bg_color(field, lv_color_hex(Field), 0);
-    lv_obj_set_style_text_color(field, lv_color_hex(Text), 0);
-    lv_obj_set_style_text_color(field, lv_color_hex(SoftText), LV_PART_TEXTAREA_PLACEHOLDER);
-    lv_obj_set_style_border_color(field, lv_color_hex(Amber), 0);
+    lv_obj_set_style_bg_color(field, lv_color_hex(palette->field), 0);
+    lv_obj_set_style_text_color(field, lv_color_hex(palette->text), 0);
+    lv_obj_set_style_text_color(field, lv_color_hex(palette->secondary), LV_PART_TEXTAREA_PLACEHOLDER);
+    lv_obj_set_style_border_color(field, lv_color_hex(palette->border), 0);
     lv_obj_set_style_border_width(field, 1, 0);
     lv_obj_set_style_pad_top(field, 8, 0);
     lv_obj_set_style_pad_bottom(field, 8, 0);
@@ -112,8 +118,8 @@ lv_obj_t *paragraph(lv_obj_t *parent, const char *text) {
 }
 
 const char *personName(const char *id) {
-    if (!strcmp(id, TD_PERSON)) return TD_NAME;
-    if (!strcmp(id, TD_PARTNER)) return TD_PARTNER_NAME;
+    if (!strcmp(id, device.person)) return device.name;
+    if (!strcmp(id, device.partner)) return device.partnerName;
     return id;
 }
 
@@ -156,11 +162,11 @@ void refreshReminders() {
         void *key = reinterpret_cast<void *>(static_cast<uintptr_t>(index++));
         const char *recipient = row["recipient"] | "";
         bool shared = !strcmp(recipient, "both");
-        bool addressed = shared || !strcmp(recipient, TD_PERSON);
-        if ((!addressed && strcmp(row["author_id"] | "", TD_PERSON)) || !isActive(row)) continue;
+        bool addressed = shared || !strcmp(recipient, device.person);
+        if ((!addressed && strcmp(row["author_id"] | "", device.person)) || !isActive(row)) continue;
         ++count;
         bool due = addressed && clockReady() && utcTime(row["due_at"] | "") <= time(nullptr)
-            && row["seen_at"][TD_PERSON].isNull();
+            && row["seen_at"][device.person].isNull();
         auto *card = container(reminders, LV_FLEX_FLOW_COLUMN);
         String heading = due ? "Due | " : "";
         heading += localTime(row["due_at"] | "") + " | " + (shared ? "Both homes" : personName(recipient));
@@ -187,14 +193,63 @@ void noteAction(lv_event_t *event) {
     client.enqueue(action, note["note_id"] | "", archive ? (note["revision"] | int64_t(0)) : 0);
 }
 
+void closePhoto() {
+    if (photoView) lv_obj_del(photoView);
+    photoView = photoSeen = picture = nullptr;
+    lv_img_cache_invalidate_src(nullptr);
+    client.photo().close();
+}
+
+void openPhoto(lv_event_t *event) {
+    const auto *actions = lv_obj_get_parent(lv_event_get_target(event));
+    const auto index = lv_obj_get_index(lv_obj_get_parent(actions));
+    const auto note = client.board()["notes"][index].as<JsonObjectConst>();
+    if (note.isNull()) return;
+    closePhoto();
+    client.openPhoto(note);
+
+    photoView = container(lv_layer_top(), LV_FLEX_FLOW_COLUMN, lv_pct(100));
+    lv_obj_set_style_pad_all(photoView, 4, 0);
+    lv_obj_set_flex_align(photoView, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_bg_color(photoView, lv_color_hex(palette->background), 0);
+    lv_obj_set_style_bg_opa(photoView, LV_OPA_COVER, 0);
+    auto *toolbar = container(photoView, LV_FLEX_FLOW_ROW, 48);
+    lv_obj_set_style_pad_all(toolbar, 2, 0);
+    button(toolbar, "Back", [](lv_event_t *) { closePhoto(); });
+    if (note["seen_at"][device.person].isNull()) {
+        photoSeen = button(toolbar, "Seen", [](lv_event_t *) {
+            if (client.enqueue("note.seen", client.photo().id())) closePhoto();
+        });
+        lv_obj_add_state(photoSeen, LV_STATE_DISABLED);
+    }
+    photoCaption = paragraph(photoView, client.photo().status());
+}
+
+void refreshPhoto() {
+    if (!photoView || picture) return;
+    if (auto *image = client.photo().image()) {
+        picture = lv_img_create(photoView);
+        lv_img_set_src(picture, image);
+        lv_obj_set_style_align(picture, LV_ALIGN_CENTER, 0);
+        visible(photoCaption, false);
+        if (photoSeen) lv_obj_clear_state(photoSeen, LV_STATE_DISABLED);
+    } else setText(photoCaption, client.photo().status());
+}
+
 void refreshBoard() {
     lv_obj_clean(notes);
     auto board = client.board();
     nextRoutineAt = 0;
     auto rows = board["notes"].as<JsonArrayConst>();
+    if (photoView && !board.isNull()) {
+        bool pinned = false;
+        for (JsonObjectConst note : rows)
+            if (!strcmp(note["note_id"] | "", client.photo().id())) pinned = true;
+        if (!pinned) closePhoto();
+    }
     for (JsonObjectConst note : rows) {
         auto *card = container(notes, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_style_bg_color(card, lv_color_hex(Card), 0);
+        lv_obj_set_style_bg_color(card, lv_color_hex(palette->card), 0);
         lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(card, 8, 0);
         const char *author = note["author_id"] | "";
@@ -202,10 +257,11 @@ void refreshBoard() {
         paragraph(card, displayText(note["body"] | "").c_str());
         const String acknowledgements = seenText(note);
         if (acknowledgements.length()) paragraph(card, acknowledgements.c_str());
-        auto *actions = container(card, LV_FLEX_FLOW_ROW);
-        if (note["seen_at"][TD_PERSON].isNull())
+        auto *actions = container(card, LV_FLEX_FLOW_ROW_WRAP);
+        if (!note["photo"].isNull()) button(actions, "Open photo", openPhoto);
+        if (note["seen_at"][device.person].isNull())
             button(actions, "Seen", noteAction, const_cast<char *>("note.seen"));
-        if (!strcmp(TD_PERSON, author))
+        if (!strcmp(device.person, author))
             button(actions, "Archive", noteAction, const_cast<char *>("note.archive"));
     }
     unsigned index = 0;
@@ -220,7 +276,7 @@ void refreshBoard() {
         paragraph(card, heading.c_str());
         const String seen = seenText(row);
         if (seen.length()) paragraph(card, seen.c_str());
-        if (row["seen_at"][TD_PERSON].isNull() && clockReady()) button(card, "Seen", routineSeen, key);
+        if (row["seen_at"][device.person].isNull() && clockReady()) button(card, "Seen", routineSeen, key);
     }
     if (!rows.size() && !active) paragraph(notes, board.isNull() ? "Waiting for shared board" : "No pinned notes");
     for (JsonObjectConst request : client.pending()) {
@@ -250,7 +306,7 @@ void boardView(lv_obj_t *page) {
     lv_textarea_set_placeholder_text(entry, "Write a note");
     button(controls, "Pin", [](lv_event_t *) { pin(); });
     auto *quick = container(page, LV_FLEX_FLOW_ROW, 58);
-    for (const char *text : {TD_QUICK_ONE, TD_QUICK_TWO, "On my way"}) {
+    for (const char *text : {device.quickOne, device.quickTwo, "On my way"}) {
         if (*text) button(quick, displayText(text).c_str(), [](lv_event_t *event) {
             client.enqueue("note.create", static_cast<const char *>(lv_event_get_user_data(event)));
         }, const_cast<char *>(text));
@@ -442,6 +498,15 @@ void refreshQuiet() {
 
 void roomView(lv_obj_t *page) {
     layout(page, LV_FLEX_FLOW_COLUMN, 14);
+    auto *appearance = container(page, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(appearance, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    label(appearance, "Theme");
+    auto *themes = lv_dropdown_create(appearance);
+    lv_dropdown_set_options(themes, "Petal\nFocus\nDark");
+    lv_dropdown_set_selected(themes, themeIndex);
+    lv_obj_add_event_cb(themes, [](lv_event_t *event) {
+        requestedTheme = lv_dropdown_get_selected(lv_event_get_target(event));
+    }, LV_EVENT_VALUE_CHANGED, nullptr);
     label(page, "Room lighting", &lv_font_montserrat_22);
     lampStatus = paragraph(page, "");
     powerButton = button(page, "Turn on", [](lv_event_t *) { lamp.set(LampControl::Power, !lamp.state().power); });
@@ -462,7 +527,7 @@ void roomView(lv_obj_t *page) {
         }, reinterpret_cast<void *>(static_cast<intptr_t>(scene.level)));
     if (hasScreenBrightness()) {
         label(page, "Screen brightness");
-        slider(page, 12, 100, 78, [](lv_event_t *e) {
+        slider(page, 12, 100, manualBrightness, [](lv_event_t *e) {
             manualBrightness = lv_slider_get_value(lv_event_get_target(e));
             refreshQuiet();
         });
@@ -523,8 +588,8 @@ struct ConnectCode {
     const char *hint;
 };
 
-const ConnectCode PhoneCode{TD_PHONE_URL, "Scan on the same network to pin a note."};
-const ConnectCode WifiCode{TD_WIFI_JOIN_QR, "Scan with your phone to join the room Wi-Fi."};
+ConnectCode PhoneCode{nullptr, "Scan on the same network to pin a note."};
+ConnectCode WifiCode{nullptr, "Scan with your phone to join the room Wi-Fi."};
 lv_obj_t *connectQr;
 lv_obj_t *connectHint;
 
@@ -536,8 +601,13 @@ void showConnectCode(lv_event_t *event) {
     lv_label_set_text(connectHint, ready ? code->hint : "Connection code could not be drawn");
 }
 
+lv_obj_t *updateLabel;
+
 void connectView(lv_obj_t *page) {
+    PhoneCode.payload = device.phoneUrl;
+    WifiCode.payload = device.wifiQr;
     layout(page, LV_FLEX_FLOW_COLUMN, 14);
+    updateLabel = paragraph(page, "");
     auto *row = container(page, LV_FLEX_FLOW_ROW);
     if (*PhoneCode.payload) button(row, "Send a note", showConnectCode, const_cast<ConnectCode *>(&PhoneCode));
     if (*WifiCode.payload) button(row, "Join Wi-Fi", showConnectCode, const_cast<ConnectCode *>(&WifiCode));
@@ -566,28 +636,28 @@ void connectView(lv_obj_t *page) {
 
 void startUi() {
     auto *display = lv_disp_get_default();
-    lv_disp_set_theme(display, lv_theme_default_init(display, lv_color_hex(Amber), lv_color_hex(SoftText),
-                                                    true, &lv_font_montserrat_20));
+    lv_disp_set_theme(display, lv_theme_default_init(display, lv_color_hex(palette->action), lv_color_hex(palette->secondary),
+                                                    palette->dark, &lv_font_montserrat_20));
     auto *root = lv_scr_act();
-    lv_obj_set_style_bg_color(root, lv_color_hex(Screen), 0);
+    lv_obj_set_style_bg_color(root, lv_color_hex(palette->background), 0);
     layout(root, LV_FLEX_FLOW_COLUMN, 0);
     auto *heading = container(root, LV_FLEX_FLOW_ROW, 56);
-    lv_obj_set_style_bg_color(heading, lv_color_hex(Header), 0);
+    lv_obj_set_style_bg_color(heading, lv_color_hex(palette->header), 0);
     lv_obj_set_style_bg_opa(heading, LV_OPA_COVER, 0);
     lv_obj_set_style_pad_hor(heading, 14, 0);
     lv_obj_set_flex_align(heading, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    label(heading, TD_NAME, &lv_font_montserrat_28);
+    label(heading, device.name, &lv_font_montserrat_28);
     status = label(heading, "Starting", &lv_font_montserrat_18);
-    lv_obj_set_style_text_color(status, lv_color_hex(SoftText), 0);
-    auto *tabs = lv_tabview_create(root, LV_DIR_TOP, 48);
-    lv_obj_set_style_bg_color(tabs, lv_color_hex(Screen), 0);
+    lv_obj_set_style_text_color(status, lv_color_hex(palette->secondary), 0);
+    tabs = lv_tabview_create(root, LV_DIR_TOP, 48);
+    lv_obj_set_style_bg_color(tabs, lv_color_hex(palette->background), 0);
     auto *rail = lv_tabview_get_tab_btns(tabs);
-    lv_obj_set_style_bg_color(rail, lv_color_hex(Header), LV_PART_MAIN);
-    lv_obj_set_style_text_color(rail, lv_color_hex(Text), LV_PART_ITEMS);
+    lv_obj_set_style_bg_color(rail, lv_color_hex(palette->header), LV_PART_MAIN);
+    lv_obj_set_style_text_color(rail, lv_color_hex(palette->text), LV_PART_ITEMS);
     lv_obj_set_style_text_font(rail, &lv_font_montserrat_18, LV_PART_ITEMS);
-    lv_obj_set_style_bg_color(rail, lv_color_hex(Amber), LV_PART_ITEMS | LV_STATE_CHECKED);
+    lv_obj_set_style_bg_color(rail, lv_color_hex(palette->action), LV_PART_ITEMS | LV_STATE_CHECKED);
     lv_obj_set_style_bg_opa(rail, LV_OPA_COVER, LV_PART_ITEMS | LV_STATE_CHECKED);
-    lv_obj_set_style_text_color(rail, lv_color_hex(ButtonText), LV_PART_ITEMS | LV_STATE_CHECKED);
+    lv_obj_set_style_text_color(rail, lv_color_hex(palette->actionText), LV_PART_ITEMS | LV_STATE_CHECKED);
     lv_obj_set_style_border_width(rail, 0, LV_PART_ITEMS | LV_STATE_CHECKED);
     lv_obj_set_width(tabs, lv_pct(100));
     lv_obj_set_flex_grow(tabs, 1);
@@ -596,6 +666,29 @@ void startUi() {
     roomView(lv_tabview_add_tab(tabs, "Room"));
     reminderView(lv_tabview_add_tab(tabs, "Remind"));
     connectView(lv_tabview_add_tab(tabs, "Connect"));
+}
+
+void updateTheme() {
+    if (requestedTheme == themeIndex) return;
+    const unsigned tab = lv_tabview_get_tab_act(tabs);
+    const String noteDraft = lv_textarea_get_text(entry);
+    const String reminderDraft = lv_textarea_get_text(remindEntry);
+    const unsigned reminderTarget = lv_dropdown_get_selected(target);
+    const unsigned reminderDelay = lv_dropdown_get_selected(delayChoice);
+    closePhoto();
+    lv_obj_clean(lv_scr_act());
+    themeIndex = requestedTheme;
+    palette = &Palettes[themeIndex];
+    if (saveRoomSettings) roomSettings.putUChar("theme", themeIndex);
+    Serial.printf("Display theme %u\n", themeIndex);
+    startUi();
+    lv_textarea_set_text(entry, noteDraft.c_str());
+    lv_textarea_set_text(remindEntry, reminderDraft.c_str());
+    lv_dropdown_set_selected(target, reminderTarget);
+    lv_dropdown_set_selected(delayChoice, reminderDelay);
+    lv_tabview_set_act(tabs, tab, LV_ANIM_OFF);
+    refreshBoard();
+    redrawBriefing = true;
 }
 }
 
@@ -607,13 +700,17 @@ void setup() {
     }
     saveRoomSettings = roomSettings.begin("room", false);
     if (saveRoomSettings) {
+        themeIndex = requestedTheme = std::min<unsigned>(roomSettings.getUChar("theme", 2), 2);
+        palette = &Palettes[themeIndex];
         quietEnabled = roomSettings.getBool("enabled", true);
         quietStart = roomSettings.getUShort("start", quietStart) % 1440;
         quietEnd = roomSettings.getUShort("end", quietEnd) % 1440;
     }
+    loadDeviceConfig();
     startUi();
     client.begin();
     lamp.begin();
+    startUpdates();
     Serial.println("Together Display ready | Sensor not connected");
     updatedAt = millis();
 }
@@ -624,6 +721,8 @@ void loop() {
     lv_tick_inc(now - updatedAt);
     updatedAt = now;
     client.tick();
+    updateTheme();
+    refreshPhoto();
     static bool clockWasReady = false;
     bool ready = clockReady();
     if (boardChanges != client.changes() || ready != clockWasReady
@@ -645,17 +744,19 @@ void loop() {
         static time_t renderedMinute = 0, renderedArrivals = 0;
         const time_t epoch = ready ? time(nullptr) : 0;
         const time_t minute = epoch / 60;
-        if (renderedFeed != client.feedChanges() || renderedArrivals != epoch / 5) {
+        if (redrawBriefing || renderedFeed != client.feedChanges() || renderedArrivals != epoch / 5) {
             renderedArrivals = epoch / 5;
             setText(commute, commuteText(feed["commute"].as<JsonObjectConst>(), feed["tfl"].as<JsonObjectConst>()));
         }
-        if (renderedFeed != client.feedChanges() || renderedMinute != minute) {
+        if (redrawBriefing || renderedFeed != client.feedChanges() || renderedMinute != minute) {
+            redrawBriefing = false;
             renderedFeed = client.feedChanges();
             renderedMinute = minute;
             setText(weather, sourceText(feed["weather"].as<JsonObjectConst>(), true));
             setText(travel, sourceText(feed["tfl"].as<JsonObjectConst>(), false));
         }
         refreshRoom();
+        setText(updateLabel, String(updateStatus()) + " | Build " + updateSequence());
     }
     lv_timer_handler();
     delay(5);

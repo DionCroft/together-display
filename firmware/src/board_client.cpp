@@ -6,7 +6,7 @@
 #include <esp_system.h>
 #include <strings.h>
 #include <new>
-#include "config.hpp"
+#include "device_config.hpp"
 
 namespace {
 constexpr int MaxSnapshot = 16384;
@@ -62,15 +62,17 @@ String localTime(const char *timestamp) {
 
 void BoardClient::begin() {
     feedSaveAt_ = millis();
-    setenv("TZ", TD_TIMEZONE, 1);
+    setenv("TZ", device.timezone, 1);
     tzset();
-    String device = "together/v1/devices/" TD_DEVICE "/";
-    requests_ = device + "requests";
-    results_ = device + "results";
-    presence_ = device + "availability";
-    boardTopic_ = "together/v1/boards/" TD_BOARD "/snapshot";
-    bridgeStatus_ = "together/v1/boards/" TD_BOARD "/availability";
-    feedTopic_ = "together/v1/feeds/" TD_LOCATION "/snapshot";
+    const String devicePath = String("together/v1/devices/") + device.id + "/";
+    requests_ = devicePath + "requests";
+    results_ = devicePath + "results";
+    presence_ = devicePath + "availability";
+    photoRequest_ = devicePath + "photo-request";
+    photoChunk_ = devicePath + "photo-chunk";
+    boardTopic_ = String("together/v1/boards/") + device.board + "/snapshot";
+    bridgeStatus_ = String("together/v1/boards/") + device.board + "/availability";
+    feedTopic_ = String("together/v1/feeds/") + device.location + "/snapshot";
     // Auto-format only when explicitly requested during initial provisioning.
 #if TD_FORMAT_STORAGE_IF_MISSING
     disk_ = LittleFS.begin(true);
@@ -80,13 +82,13 @@ void BoardClient::begin() {
     if (disk_) {
         load(BoardPath, board_, MaxSnapshot);
         load(FeedPath, feed_, MaxSnapshot);
-        if (strcmp(board_["board_id"] | "", TD_BOARD) != 0) board_.clear();
-        if (strcmp(feed_["location_id"] | "", TD_LOCATION) != 0) feed_.clear();
+        if (strcmp(board_["board_id"] | "", device.board) != 0) board_.clear();
+        if (strcmp(feed_["location_id"] | "", device.location) != 0) feed_.clear();
         else serializeJson(feed_, rawFeed_);
         load(OutboxPath, outbox_, MaxSnapshot);
         if (outbox_.size() > MaxOutbox || !outbox_.is<JsonArray>()) outbox_.clear();
         for (auto item : outbox_.as<JsonArrayConst>()) {
-            if (strcmp(item["device_id"] | "", TD_DEVICE) || strcmp(item["board_id"] | "", TD_BOARD)) {
+            if (strcmp(item["device_id"] | "", device.id) || strcmp(item["board_id"] | "", device.board)) {
                 outbox_.clear();
                 break;
             }
@@ -94,11 +96,11 @@ void BoardClient::begin() {
     } else notice_ = "Storage unavailable";
     if (!outbox_.is<JsonArray>()) outbox_.to<JsonArray>();
     inbox_ = xQueueCreate(6, sizeof(Incoming *));
-    if (TD_WIFI_SSID[0] && TD_MQTT_PASSWORD[0] && TD_MQTT_CA[0] && inbox_) {
+    if (device.wifiSsid[0]) {
         WiFi.persistent(false);
         WiFi.mode(WIFI_STA);
         WiFi.setAutoReconnect(true);
-        WiFi.begin(TD_WIFI_SSID, TD_WIFI_PASSWORD);
+        WiFi.begin(device.wifiSsid, device.wifiPassword);
     }
 }
 
@@ -124,13 +126,13 @@ bool BoardClient::online() const {
 }
 
 void BoardClient::startMqtt() {
-    if (!String(TD_MQTT_URI).startsWith("mqtts://")) return;
+    if (!inbox_ || !*device.mqttPassword || !*device.mqttCa || !String(device.mqttUri).startsWith("mqtts://")) return;
     esp_mqtt_client_config_t cfg {};
-    cfg.uri = TD_MQTT_URI;
-    cfg.client_id = TD_DEVICE;
-    cfg.username = TD_DEVICE;
-    cfg.password = TD_MQTT_PASSWORD;
-    cfg.cert_pem = TD_MQTT_CA;
+    cfg.uri = device.mqttUri;
+    cfg.client_id = device.id;
+    cfg.username = device.id;
+    cfg.password = device.mqttPassword;
+    cfg.cert_pem = device.mqttCa;
     cfg.lwt_topic = presence_.c_str();
     cfg.lwt_msg = Offline;
     cfg.lwt_qos = 1;
@@ -156,7 +158,7 @@ void BoardClient::event(void *self, esp_event_base_t, int32_t, void *eventData) 
 void BoardClient::onEvent(esp_mqtt_event_handle_t event) {
     if (event->event_id == MQTT_EVENT_CONNECTED) {
         mqttOnline_ = true;
-        for (const auto *topic : {&results_, &boardTopic_, &bridgeStatus_, &feedTopic_})
+        for (const auto *topic : {&results_, &boardTopic_, &bridgeStatus_, &feedTopic_, &photoChunk_})
             esp_mqtt_client_subscribe(event->client, topic->c_str(), 1);
         esp_mqtt_client_enqueue(event->client, presence_.c_str(), Online, 0, 1, 1, true);
     } else if (event->event_id == MQTT_EVENT_DISCONNECTED) {
@@ -172,8 +174,10 @@ void BoardClient::onEvent(esp_mqtt_event_handle_t event) {
             else if (topic == feedTopic_) assembling_.kind = MessageKind::Feed;
             else if (topic == bridgeStatus_) assembling_.kind = MessageKind::Heartbeat;
             else if (topic == results_) assembling_.kind = MessageKind::Result;
+            else if (topic == photoChunk_) assembling_.kind = MessageKind::Photo;
             else incomingLength_ = 0;
-            const int limit = (topic == boardTopic_ || topic == feedTopic_) ? MaxSnapshot : MaxResult;
+            const int limit = (topic == boardTopic_ || topic == feedTopic_) ? MaxSnapshot
+                : topic == photoChunk_ ? 3072 : MaxResult;
             if (incomingLength_ <= 0 || incomingLength_ > limit ||
                 !assembling_.payload.reserve(incomingLength_)) incomingLength_ = 0;
         }
@@ -195,6 +199,9 @@ void BoardClient::receive(Incoming const &incoming) {
     if (deserializeJson(data, incoming.payload, DeserializationOption::NestingLimit(8)) ||
         (data["schema_version"] | 0) != 1) return;
     switch (incoming.kind) {
+    case MessageKind::Photo:
+        photo_.receive(data.as<JsonObjectConst>());
+        break;
     case MessageKind::Heartbeat: {
         time_t at = utcTime(data["at"] | "");
         heartbeat_ = data["online"] == true && at && llabs(int64_t(time(nullptr) - at)) < 20;
@@ -202,7 +209,7 @@ void BoardClient::receive(Incoming const &incoming) {
         break;
     }
     case MessageKind::Board:
-        if (strcmp(data["board_id"] | "", TD_BOARD) == 0 && data["notes"].is<JsonArray>() &&
+        if (strcmp(data["board_id"] | "", device.board) == 0 && data["notes"].is<JsonArray>() &&
             data["notes"].size() <= 12 && (data["revision"] | int64_t(-1)) > (board_["revision"] | int64_t(-1))) {
             board_ = std::move(data);
             if (!save(BoardPath, board_)) notice_ = "Could not save board cache";
@@ -210,7 +217,7 @@ void BoardClient::receive(Incoming const &incoming) {
         }
         break;
     case MessageKind::Feed:
-        if (strcmp(data["location_id"] | "", TD_LOCATION) == 0) {
+        if (strcmp(data["location_id"] | "", device.location) == 0) {
             feed_ = std::move(data);
             rawFeed_ = incoming.payload;
             feedDirty_ = disk_;
@@ -280,8 +287,8 @@ bool BoardClient::queueCommand(JsonDocument &command, const char *operation) {
     auto request = command.as<JsonObject>();
     request["schema_version"] = 1;
     request["request_id"] = requestId();
-    request["device_id"] = TD_DEVICE;
-    request["board_id"] = TD_BOARD;
+    request["device_id"] = String(device.id);
+    request["board_id"] = String(device.board);
     request["operation"] = operation;
     auto array = outbox_.as<JsonArray>();
     const auto count = array.size();
@@ -315,12 +322,13 @@ void BoardClient::tick() {
     }
     if (WiFi.status() == WL_CONNECTED) {
         if (!ntpStarted_) {
-            configTzTime(TD_TIMEZONE, "pool.ntp.org", "time.cloudflare.com");
+            configTzTime(device.timezone, "pool.ntp.org", "time.cloudflare.com");
             ntpStarted_ = true;
         }
         if (!mqtt_ && clockReady()) startMqtt();
     }
     if (!mqttOnline_) heartbeat_ = false;
+    photo_.tick(mqtt_, photoRequest_.c_str(), online());
     if (online() && outbox_.size() && int32_t(now - retryAt_) >= 0) {
         String payload;
         serializeJson(outbox_[0], payload);

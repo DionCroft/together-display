@@ -1,7 +1,7 @@
 #include "lighting.hpp"
 
 #include <NimBLEDevice.h>
-#include "config.hpp"
+#include "device_config.hpp"
 
 namespace {
 // Philips Hue community GATT protocol. See firmware/README.md for provenance.
@@ -76,7 +76,7 @@ void Lighting::begin() {
     current_.warm = 500;
     current_.mired = 300;
 #else
-    if (!TD_HUE_ADDRESS[0]) return;
+    if (!device.hueAddress[0]) return;
     commands_ = xQueueCreate(4, sizeof(Command));
     state_ = xQueueCreate(1, sizeof(LampState));
     current_.status = LampStatus::Unavailable;
@@ -117,7 +117,7 @@ void Lighting::run() {
     if (!NimBLEDevice::init("Together Display")) return;
     NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
     NimBLEDevice::setSecurityAuth(true, false, true);
-    NimBLEAddress target(TD_HUE_ADDRESS, TD_HUE_ADDRESS_TYPE);
+    NimBLEAddress target(device.hueAddress, device.hueAddressType);
     if (target.isNull()) return;
 #if TD_HUE_FORGET_BOND
     NimBLEDevice::deleteBond(target);

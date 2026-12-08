@@ -23,3 +23,8 @@
 #define TD_HUE_SIMULATED 0  // Explicit labelled lamp simulation, no hardware commands.
 #define TD_FORMAT_STORAGE_IF_MISSING 0  // Set to 1 only on a fresh device, then restore to 0.
 #define TD_HUE_FORGET_BOND 0  // One-time local bond removal and no BLE control that boot.
+
+#define TD_SAVE_DEVICE_CONFIG 0  // Use 1 for a one-time USB provisioning build.
+#define TD_OTA_URL ""          // HTTPS URL of the signed release manifest.
+#define TD_OTA_CA ""           // Root PEM bundle for the manifest and release download hosts.
+#define TD_OTA_PUBLIC_KEY ""   // PEM ECDSA P-256 verification key.
