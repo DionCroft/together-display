@@ -17,4 +17,6 @@ The demo uses ST7701 RGB565 with a 16 MHz pixel clock, type-1 panel initializati
 
 On 8 December 2026, the photographed unit connected through CH340 on COM3. The loader reported ESP32-S3 revision v0.2 and 16 MiB of flash. A complete flash image was backed up and its size and SHA-256 were checked before uploading `guition-panel-check`. The upload verified each written region. The checker booted the 480 × 480 profile, reported 8 MiB-class PSRAM, and read GT911 product ID `911` at I²C address `0x5D`.
 
-The second unit, rear-connector electrical measurements and Hue pairing and power-cycle checks remain open.
+All four physical touch buttons registered. The serial checker reported corner mask 0xF. The full `guition-4848s040` firmware was then uploaded and booted over USB with the sensor absent. The initial LittleFS mount found an empty partition. The factory backup confirmed the app's filesystem range had been erased, so an empty LittleFS image was written only to that range and the subsequent boot passed without a mount error.
+
+Wi-Fi and the shared-board connection still need provisioning on this unit. The second unit, rear-connector electrical measurements and Hue pairing and power-cycle checks remain open.
