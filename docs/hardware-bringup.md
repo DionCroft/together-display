@@ -19,4 +19,6 @@ On 8 December 2026, the photographed unit connected through CH340 on COM3. The l
 
 All four physical touch buttons registered. The serial checker reported corner mask 0xF. The full `guition-4848s040` firmware was then uploaded and booted over USB with the sensor absent. The initial LittleFS mount found an empty partition. The factory backup confirmed the app's filesystem range had been erased, so an empty LittleFS image was written only to that range and the subsequent boot passed without a mount error.
 
+A USB diagnostic rendered a fixture JPEG on the panel and exercised all three appearance presets (Petal, Focus and Dark). The normal app was then uploaded and verified to boot. This check used a local image. A live Discord upload and transfer over MQTT and a signed Wi-Fi update still require provisioning.
+
 Wi-Fi and the shared-board connection still need provisioning on this unit. The second unit, rear-connector electrical measurements and Hue pairing and power-cycle checks remain open.
