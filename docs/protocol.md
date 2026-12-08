@@ -8,6 +8,8 @@ All topics start with `together/v1`. Application messages carry `schema_version:
 | `boards/{board_id}/availability` | Bridge or broker last will | Yes |
 | `devices/{device_id}/requests` | Provisioned device | No |
 | `devices/{device_id}/results` | Bridge | No |
+| `devices/{device_id}/photo-request` | Provisioned device | No |
+| `devices/{device_id}/photo-chunk` | Bridge | No |
 | `devices/{device_id}/availability` | Provisioned device or broker last will | Yes |
 | `feeds/{location_id}/snapshot` | Bridge | Yes |
 
@@ -24,5 +26,7 @@ Clients keep the last confirmed board and briefing plus up to eight FIFO pending
 Each feed has independent `weather` and `tfl` source objects with `status` (`ok`, `stale`, `unavailable`), `fetched_at`, optional `observed_at` and `attempted_at`, `reason`, `stale_after_seconds` and `data`. Missing readings use null. The type of the TfL payload is `line_status`. Line rows carry affected statuses first, followed by good service and unavailable statuses. The bridge preserves multiple reported disruptions in the line status text when the source supplies them. See the [adapter](discord-integration.md) for field names and expiry.
 
 An optional `commute` source carries the same fetch and staleness fields, a station and direction, and prediction rows with UTC `at`, `destination` and `line`. Clients take the next two future predictions and suppress countdowns when a fetch is stale. An empty prediction list is a successful fetch reporting no trains. Route `alerts` are filtered from the full TfL status feed and carry its own freshness.
+
+A pinned note with a photo has a `photo` metadata object with `width`, `height`, `size` and `sha256`. A device requests individual chunks on its own authenticated topic by `note_id` and zero-based `offset` (multiples of 2048). A response echoes the request and carries `schema_version: 1` and base64 `data`, or null if the photo is unavailable. Transfers stop after the declared size (at most 65,536 bytes). Clients verify the digest before caching or rendering. Author-only archive and per-person Seen work exactly as for a text note.
 
 Hue writes are local to the display. The initial protocol has no remote lighting command topic. Environmental readings stay local and the default sensor supplies absent values. [Environment example](../examples/environment-absent.example.json).

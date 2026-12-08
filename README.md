@@ -25,7 +25,7 @@ $python = "$scratch\venv\Scripts\python.exe"
 
 6. Tap **On my way** to pin a quick note, or **Free to talk · 1h** to post an expiring status. Select it on the other display and tap **Seen**. The status expires an hour after acceptance by the bridge.
 7. In **Remind**, enter a message and date/time, choose one or both homes, and select **Schedule**. Due reminders show a count on the intended display. Each intended person can tap **Seen**. The sender can see acknowledgement in the reminder card.
-8. In **Room**, try **Read**, **Relax** and **Night** (80%, 32% and 8%). Edit the local quiet-hours start and end and select **Save**. Each simulated display reports whether its schedule is active. On supported physical displays, quiet hours reduce the backlight to at most 15% and then restore the chosen brightness.
+8. In **Room**, try **Read**, **Relax** and **Night** (80%, 32% and 8%). Edit the local quiet-hours start and end and select **Save**. Each simulated display reports whether its schedule is active. **Theme** offers Petal (paper and lavender), Focus (sage) and Dark (amber on dark surfaces). Each display saves its own choice. On supported physical displays, quiet hours reduce the backlight to at most 15% and then restore the chosen brightness.
 
 The briefing shows when each provider was fetched and the weather model time separately. A failed refresh leaves the last successful value marked stale, or shows unavailable until the first successful fetch. [Open-Meteo forecast API](https://open-meteo.com/en/docs) · [TfL Unified API](https://api-portal.tfl.gov.uk/)
 
@@ -42,6 +42,7 @@ To verify the board over MQTT without provider access, or check live data on bot
 
 ```powershell
 $env:TOGETHER_TEST_SCRATCH = $scratch
+& $python -m pip install --cache-dir "$scratch\pip-cache" -r requirements-discord.txt
 & $python -m unittest discover -s tests -v
 & $python -m tools.demo --verify --scratch $scratch
 & $python -m tools.demo --verify-live --scratch $scratch
@@ -68,8 +69,9 @@ For a **Join Wi-Fi** QR, copy [wifi-qr.example.json](examples/wifi-qr.example.js
 
 - [Deployment and provisioning](docs/deployment.md) covers the TLS broker, bridge, private settings and recovery.
 - [Discord-Debrief integration](docs/discord-integration.md) covers the source handoff, the separate upstream patch, fixture replay and optional Discord slash commands.
+- [Automatic updates](docs/ota.md) covers the signed release channel and first USB commissioning.
 - [Protocol](docs/protocol.md) documents delivery, notes, retention and offline behaviour.
 - [Firmware](firmware/README.md) covers cross-compilation and the USB display and Hue bring-up path.
 - [Hardware bring-up](docs/hardware-bringup.md) lists the exact PCB and bulb evidence needed. The [BME688 breakout](hardware/bme688-breakout/README.md) is a future hardware project. Environmental sensing remains disabled until the breakout is fitted and verified. The Room view shows sensor absence. Room comfort trends depend on real sensor readings.
 
-No open-source licence has been selected for Together Display. Retain the third-party licences when distributing dependencies.
+The repository is private during live commissioning. Before a public release, verify Discord and Wi‑Fi OTA on a provisioned display, review tracked files and history for private material, and select a licence that grants the intended reuse. Retain the third-party licences when distributing dependencies.

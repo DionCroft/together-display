@@ -1,0 +1,75 @@
+name: Firmware
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: firmware-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065b
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-demo.txt -r requirements-discord.txt platformio==6.1.19
+      - run: |
+          python -m unittest discover -s tests -v
+          python -m tools.demo --verify --scratch "$RUNNER_TEMP"
+      - name: Build firmware
+        env:
+          TOGETHER_RELEASE_SEQUENCE: ${{ github.run_number }}
+        run: |
+          test ! -e firmware/include/device.local.hpp
+          pio run -d firmware -e portable -e guition-panel-check -e guition-4848s040
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: guition-4848s040
+          path: firmware/.pio/build/guition-4848s040/firmware.bin
+          if-no-files-found: error
+  release:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.OTA_RELEASES_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    needs: test
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: guition-4848s040
+          path: release
+      - name: Sign and publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
+          RELEASE_SEQUENCE: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          test -n "$OTA_SIGNING_KEY"
+          tag="firmware-$RELEASE_SEQUENCE"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::notice::This release has already been published."
+            exit 0
+          fi
+          umask 077
+          key_path="$RUNNER_TEMP/together-ota-signing.pem"
+          trap 'rm -f -- "$key_path"' EXIT
+          printf '%s\n' "$OTA_SIGNING_KEY" > "$key_path"
+          unset OTA_SIGNING_KEY
+          python -m tools.make_ota --sequence "$RELEASE_SEQUENCE" \
+            --url "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/firmware.bin" \
+            --firmware release/firmware.bin --key "$key_path" --out release/together-ota.json
+          gh release create "$tag" release/firmware.bin release/together-ota.json \
+            --title "Firmware $RELEASE_SEQUENCE" --target "$GITHUB_SHA" --latest

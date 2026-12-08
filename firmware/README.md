@@ -38,6 +38,12 @@ The built-in LVGL Montserrat font provides basic Latin text and a fixed subset o
 
 Set `TD_PHONE_URL` in each display's private header to the corresponding note-form URL from [local phone setup](../docs/deployment.md). The phone must be able to reach the bridge on the private network. Set `TD_WIFI_JOIN_QR` to an optional complete `WIFI:` payload, for example `WIFI:S:Example Guest;T:WPA;P:placeholder-password;;`. Use the appropriate Wi-Fi QR escaping for special characters. The **Join Wi-Fi** button displays a code for the scanning phone to join the guest network. Keep the firmware image and private header private if they contain these values. [ZXing Wi-Fi QR format](https://github.com/zxing/zxing/wiki/Barcode-Contents#wifi-network-config-android-ios-11)
 
+## Appearance and photos
+
+Choose **Petal**, **Focus** or **Dark** from **Room**. Each choice is stored in NVS. An incoming photo pin uses **Open photo** and can be acknowledged inside the viewer. A board can re-open its latest cached photo while offline. Guition builds use PSRAM for the decoded photo.
+
+See [automatic updates](../docs/ota.md) for private per-device configuration and signed over-the-air releases from `main`.
+
 ## Local Hue commissioning
 
 Hue BLE here uses the community GATT reference [HueBLE, commit 85f6357b](https://github.com/flip-dots/HueBLE/tree/85f6357b68b1937fb45cb31036f608cd8838ceec) (MIT, Harvey Lelliott). Use the Hue app to make the exact nearby bulb discoverable for another Bluetooth controller. Use a BLE scanner near the single room bulb to confirm its discoverable address and address type. Set `TD_HUE_ADDRESS` and `TD_HUE_ADDRESS_TYPE` for that room. The driver uses a bounded local scan, connects to only that address, requests an encrypted bond and reads back power, brightness and optional white temperature. It reads device model and firmware where advertised over GATT. Temperature is shown only when the characteristic supports read/write and the bulb reports a valid minimum and maximum. Sliders send on release and queued lamp actions expire rapidly. If no bulb is configured, the UI displays setup needed. `TD_HUE_SIMULATED=1` explicitly selects labelled local simulation.
