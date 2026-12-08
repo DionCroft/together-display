@@ -61,6 +61,7 @@ String localTime(const char *timestamp) {
 }
 
 void BoardClient::begin() {
+    feedSaveAt_ = millis();
     setenv("TZ", TD_TIMEZONE, 1);
     tzset();
     String device = "together/v1/devices/" TD_DEVICE "/";
@@ -212,7 +213,7 @@ void BoardClient::receive(Incoming const &incoming) {
         if (strcmp(data["location_id"] | "", TD_LOCATION) == 0) {
             feed_ = std::move(data);
             rawFeed_ = incoming.payload;
-            save(FeedPath, feed_);
+            feedDirty_ = disk_;
             ++feedChanges_;
         }
         break;
@@ -242,23 +243,53 @@ void BoardClient::receive(Incoming const &incoming) {
 }
 
 bool BoardClient::enqueue(const char *operation, const char *value, int64_t revision) {
-    ++changes_;
-    if (outbox_.size() >= MaxOutbox) { notice_ = "Offline queue full"; return false; }
     const bool create = strcmp(operation, "note.create") == 0;
     if (create && (!*value || strlen(value) > 640 || _lv_txt_get_encoded_length(value) > 160)) {
+        ++changes_;
         notice_ = "Enter a note of up to 160 characters";
         return false;
     }
-    auto array = outbox_.as<JsonArray>();
-    auto request = array.add<JsonObject>();
-    if (request.isNull()) { notice_ = "Not enough memory to queue"; return false; }
+    JsonDocument command;
+    command[create ? "body" : "note_id"] = String(value);
+    if (revision) command["expected_revision"] = revision;
+    return queueCommand(command, operation);
+}
+
+bool BoardClient::enqueueStatus(unsigned minutes) {
+    JsonDocument command;
+    command["minutes"] = minutes;
+    return queueCommand(command, "status.set");
+}
+
+bool BoardClient::enqueueReminder(const char *body, const char *target, unsigned delay) {
+    if (!*body || strlen(body) > 320 || _lv_txt_get_encoded_length(body) > 80) {
+        ++changes_;
+        notice_ = "Enter a reminder of up to 80 characters";
+        return false;
+    }
+    JsonDocument command;
+    command["body"] = String(body);
+    command["target"] = target;
+    command["delay_minutes"] = delay;
+    return queueCommand(command, "reminder.create");
+}
+
+bool BoardClient::queueCommand(JsonDocument &command, const char *operation) {
+    ++changes_;
+    if (outbox_.size() >= MaxOutbox) { notice_ = "Offline queue full"; return false; }
+    auto request = command.as<JsonObject>();
     request["schema_version"] = 1;
     request["request_id"] = requestId();
     request["device_id"] = TD_DEVICE;
     request["board_id"] = TD_BOARD;
     request["operation"] = operation;
-    request[create ? "body" : "note_id"] = String(value);
-    if (revision) request["expected_revision"] = revision;
+    auto array = outbox_.as<JsonArray>();
+    const auto count = array.size();
+    if (command.overflowed() || !array.add(command.as<JsonObjectConst>())) {
+        if (array.size() > count) array.remove(count);
+        notice_ = "Not enough memory to queue";
+        return false;
+    }
     if (outbox_.overflowed() || !save(OutboxPath, outbox_)) {
         array.remove(array.size() - 1);
         notice_ = "Could not save request";
@@ -276,6 +307,11 @@ void BoardClient::tick() {
             receive(*message);
             delete message;
         }
+    }
+    // Arrival predictions refresh much more often than the disk cache needs.
+    if (feedDirty_ && int32_t(now - feedSaveAt_) >= 0) {
+        feedDirty_ = !save(FeedPath, feed_);
+        feedSaveAt_ = now + 300000;
     }
     if (WiFi.status() == WL_CONNECTED) {
         if (!ntpStarted_) {

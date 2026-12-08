@@ -4,7 +4,7 @@
 #include <freertos/queue.h>
 
 enum class LampStatus { Unconfigured, Reconnecting, Unavailable, Connected, Simulation };
-enum class LampControl { Power, Brightness, Temperature };
+enum class LampControl { Power, Brightness, Temperature, Scene };
 struct LampState {
     LampStatus status = LampStatus::Unconfigured;
     bool power = false;

@@ -92,13 +92,15 @@ LampState Lighting::state() {
 bool Lighting::set(LampControl control, int value) {
     auto lamp = state();
     if (lamp.status == LampStatus::Simulation) {
-        if (control == LampControl::Power) current_.power = value != 0;
-        if (control == LampControl::Brightness) current_.brightness = constrain(value, 1, 100);
+        if (control == LampControl::Power || control == LampControl::Scene)
+            current_.power = value != 0;
+        if (control == LampControl::Brightness || control == LampControl::Scene)
+            current_.brightness = constrain(value, 1, 100);
         if (control == LampControl::Temperature) current_.mired = constrain(value, lamp.cool, lamp.warm);
         return true;
     }
     if (!commands_ || lamp.status != LampStatus::Connected) return false;
-    if (control == LampControl::Brightness && !lamp.brightness) return false;
+    if ((control == LampControl::Brightness || control == LampControl::Scene) && !lamp.brightness) return false;
     if (control == LampControl::Temperature && (lamp.cool == 0 || value < lamp.cool || value > lamp.warm))
         return false;
     Command command{control, value, millis() + 1500};
@@ -171,7 +173,12 @@ void Lighting::run() {
                             }
                             if (cmd.control == LampControl::Temperature && temp && cmd.value >= lamp.cool && cmd.value <= lamp.warm)
                                 sent = temp->writeValue(bytes, 2, true);
-                            lamp.commandFailed = !sent;
+                                if (cmd.control == LampControl::Scene && brightness) {
+                                  uint8_t level = uint8_t(constrain(cmd.value * 254 / 100, 1, 254));
+                                  uint8_t on = 1;
+                                  sent = brightness->writeValue(&level, 1, true) && power->writeValue(&on, 1, true);
+                              }
+                          lamp.commandFailed = !sent;
                         }
                         if (!client->isConnected() || !readback(power, brightness, temp, lamp)) break;
                         report(lamp);

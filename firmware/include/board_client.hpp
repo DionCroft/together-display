@@ -16,6 +16,8 @@ public:
     void tick();
     bool online() const;
     bool enqueue(const char *operation, const char *value, int64_t revision = 0);
+    bool enqueueStatus(unsigned minutes);
+    bool enqueueReminder(const char *body, const char *target, unsigned delay);
     JsonObjectConst board() const { return board_.as<JsonObjectConst>(); }
     JsonObjectConst feed() const { return feed_.as<JsonObjectConst>(); }
     JsonArrayConst pending() const { return outbox_.as<JsonArrayConst>(); }
@@ -29,6 +31,7 @@ private:
     static void event(void *, esp_event_base_t, int32_t, void *);
     void onEvent(esp_mqtt_event_handle_t);
     void receive(Incoming const &);
+    bool queueCommand(JsonDocument &command, const char *operation);
     bool save(const char *, JsonDocument const &) const;
     void load(const char *, JsonDocument &, size_t) const;
     void startMqtt();
@@ -42,6 +45,8 @@ private:
     esp_mqtt_client_handle_t mqtt_ = nullptr;
     std::atomic<bool> mqttOnline_{false};
     bool disk_ = false;
+    bool feedDirty_ = false;
+    uint32_t feedSaveAt_ = 0;
     bool ntpStarted_ = false;
     bool heartbeat_ = false;
     uint32_t heartbeatAt_ = 0;

@@ -6,7 +6,7 @@ The application uses Arduino-ESP32 2.0.17 on PlatformIO Espressif32 6.10.0, LVGL
 | --- | --- |
 | `portable` | ESP32-S3 application with a no-op LVGL flush and no GPIO or touch assignments |
 | `guition-panel-check` | ST7701 + GT911 driver, 480 × 480 panel and four-corner touch test |
-| `guition-4848s040` | Full Board, Briefing and Room application with the candidate Guition panel profile |
+| `guition-4848s040` | Full Board, Briefing, Room, Remind and Connect application with the candidate Guition panel profile |
 
 From the repository root, with PlatformIO Core on PATH:
 
@@ -26,7 +26,11 @@ The physical profile is for the Guition `ESP32-4848S040` family from the manufac
 
 Copy `include/device.local.example.hpp` to `include/device.local.hpp`. Set each display's name, matching broker device/board/location IDs, participant IDs, Wi-Fi credentials, TLS broker hostname and trusted CA PEM. Set quick reply text and POSIX timezone for the home. The SDK validates certificates and hostnames. It starts MQTT once an NTP clock is available. Before synchronization, local actions and cached values work, and age is labelled unavailable.
 
-On a freshly provisioned device, set `TD_FORMAT_STORAGE_IF_MISSING` to 1 for the first boot to initialize LittleFS if mounting fails. Set it back to 0 before later updates to preserve a damaged but potentially recoverable outbox. Stop if a previously provisioned device reports **Storage unavailable**. LittleFS holds the queued board requests and last board and feed snapshots. It writes when a user queues an operation, the result resolves it, a board revision advances or feed content changes. Brightness adjustments and lamp commands do not write flash. NimBLE manages the bond in NVS.
+On a freshly provisioned device, set `TD_FORMAT_STORAGE_IF_MISSING` to 1 for the first boot to initialize LittleFS if mounting fails. Set it back to 0 before later updates to preserve a damaged but potentially recoverable outbox. Stop if a previously provisioned device reports **Storage unavailable**. LittleFS holds the queued board requests and last board and feed snapshots. It writes when a user queues an operation, the result resolves it, or a board revision advances. Briefing changes update the screen immediately and are saved to flash at most every five minutes. Brightness adjustments and lamp commands do not write flash. NimBLE manages the bond in NVS.
+
+In **Remind**, choose the intended home and a delay of 5 minutes to 24 hours. If queued offline, the delay starts when the bridge accepts it. A due count appears in the display header for pending reminders. The phone form supports a future local date and time. **Free to talk** posts a one-hour status that either display can acknowledge.
+
+The Room view's **Read**, **Relax** and **Night** buttons set 80%, 32% or 8% on a connected dimmable bulb. Quiet hours use the display's local clock. Use **Start −/+** and **End −/+** to adjust the times in 15-minute steps. The enabled setting and times save locally in NVS. The defaults are 22:30 and 07:00, or set `TD_QUIET_START_MINUTE` and `TD_QUIET_END_MINUTE` in the private header. On the Guition profile, quiet hours cap the backlight at 15% and restore the user's brightness when they end.
 
 The built-in LVGL Montserrat font provides basic Latin text and a fixed subset of other symbols. The keyboard covers basic Latin and common punctuation. A received glyph missing from the font, including most emoji, renders as `?`; the canonical note keeps the original UTF-8 text. The firmware defaults to `Sensor not connected` without wiring, an I²C environmental driver, or a BSEC dependency.
 

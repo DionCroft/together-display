@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <Preferences.h>
 #include <lvgl.h>
 #include "board.hpp"
 #include "board_client.hpp"
@@ -11,8 +12,15 @@ BoardClient client;
 Lighting lamp;
 DisabledSensor environment;
 lv_obj_t *status, *notes, *notice, *entry, *keyboard, *weather, *travel, *demo;
+lv_obj_t *commute, *reminders, *remindEntry, *remindKeyboard, *target, *delayChoice, *remindNotice;
+lv_obj_t *scenes, *quietLabel, *quietButton;
+Preferences roomSettings;
+bool saveRoomSettings = false, quietEnabled = true;
+unsigned quietStart = TD_QUIET_START_MINUTE, quietEnd = TD_QUIET_END_MINUTE, manualBrightness = 78;
+unsigned appliedBrightness = 0;
+time_t nextRoutineAt = 0;
 lv_obj_t *lampStatus, *powerButton, *powerLabel, *brightness, *temperature, *brightnessLabel, *temperatureLabel;
-unsigned boardChanges = ~0U;
+unsigned boardChanges = ~0U, remindersDue = 0;
 uint32_t updatedAt, lastUi;
 
 constexpr uint32_t Ink = 0x172731;
@@ -89,6 +97,66 @@ const char *personName(const char *id) {
     return id;
 }
 
+String seenText(JsonObjectConst row) {
+    String seen;
+    for (JsonPairConst who : row["seen_at"].as<JsonObjectConst>()) {
+        if (who.value().isNull()) continue;
+        seen += seen.length() ? ", " : "Seen by ";
+        seen += personName(who.key().c_str());
+    }
+    return seen;
+}
+
+bool isActive(JsonObjectConst row) {
+    auto expiry = utcTime(row["expires_at"] | "");
+    if (!clockReady()) return true;
+    auto now = time(nullptr);
+    if (expiry <= now) return false;
+    auto due = utcTime(row["due_at"] | "");
+    if (due > now && (!nextRoutineAt || due < nextRoutineAt)) nextRoutineAt = due;
+    if (!nextRoutineAt || expiry < nextRoutineAt) nextRoutineAt = expiry;
+    return true;
+}
+
+void routineSeen(lv_event_t *event) {
+    auto index = reinterpret_cast<uintptr_t>(lv_event_get_user_data(event));
+    auto *card = lv_obj_get_parent(lv_event_get_target(event));
+    const char *group = lv_obj_get_parent(card) == reminders ? "reminders" : "updates";
+    auto row = client.board()[group][index].as<JsonObjectConst>();
+    client.enqueue("note.seen", row["note_id"] | "");
+}
+
+void refreshReminders() {
+    lv_obj_clean(reminders);
+    remindersDue = 0;
+    auto rows = client.board()["reminders"].as<JsonArrayConst>();
+    unsigned count = 0;
+    unsigned index = 0;
+    for (JsonObjectConst row : rows) {
+        void *key = reinterpret_cast<void *>(static_cast<uintptr_t>(index++));
+        const char *recipient = row["recipient"] | "";
+        bool shared = !strcmp(recipient, "both");
+        bool addressed = shared || !strcmp(recipient, TD_PERSON);
+        if ((!addressed && strcmp(row["author_id"] | "", TD_PERSON)) || !isActive(row)) continue;
+        ++count;
+        bool due = addressed && clockReady() && utcTime(row["due_at"] | "") <= time(nullptr)
+            && row["seen_at"][TD_PERSON].isNull();
+        auto *card = container(reminders, LV_FLEX_FLOW_COLUMN);
+        String heading = due ? "Due | " : "";
+        heading += localTime(row["due_at"] | "") + " | " + (shared ? "Both homes" : personName(recipient));
+        paragraph(card, heading.c_str());
+        paragraph(card, displayText(row["body"] | "").c_str());
+        const String seen = seenText(row);
+        if (seen.length()) paragraph(card, seen.c_str());
+        if (due) {
+            ++remindersDue;
+            button(card, "Seen", routineSeen, key);
+        }
+    }
+    if (!count) paragraph(reminders, "No active reminders");
+    setText(remindNotice, client.notice());
+}
+
 void noteAction(lv_event_t *event) {
     auto *action = static_cast<const char *>(lv_event_get_user_data(event));
     auto *card = lv_obj_get_parent(lv_obj_get_parent(lv_event_get_target(event)));
@@ -102,6 +170,7 @@ void noteAction(lv_event_t *event) {
 void refreshBoard() {
     lv_obj_clean(notes);
     auto board = client.board();
+    nextRoutineAt = 0;
     auto rows = board["notes"].as<JsonArrayConst>();
     for (JsonObjectConst note : rows) {
         auto *card = container(notes, LV_FLEX_FLOW_COLUMN);
@@ -111,26 +180,36 @@ void refreshBoard() {
         const char *author = note["author_id"] | "";
         paragraph(card, (String(personName(author)) + "  |  " + localTime(note["created_at"] | "")).c_str());
         paragraph(card, displayText(note["body"] | "").c_str());
-        String acknowledgements;
-        for (JsonPairConst who : note["seen_at"].as<JsonObjectConst>()) {
-            if (who.value().isNull()) continue;
-            if (acknowledgements.length()) acknowledgements += ", ";
-            acknowledgements += personName(who.key().c_str());
-        }
-        if (acknowledgements.length()) paragraph(card, (String("Seen by ") + acknowledgements).c_str());
+        const String acknowledgements = seenText(note);
+        if (acknowledgements.length()) paragraph(card, acknowledgements.c_str());
         auto *actions = container(card, LV_FLEX_FLOW_ROW);
         if (note["seen_at"][TD_PERSON].isNull())
             button(actions, "Seen", noteAction, const_cast<char *>("note.seen"));
         if (!strcmp(TD_PERSON, author))
             button(actions, "Archive", noteAction, const_cast<char *>("note.archive"));
     }
-    if (rows.size() == 0) paragraph(notes, board.isNull() ? "Waiting for shared board" : "No pinned notes");
+    unsigned index = 0;
+    unsigned active = 0;
+    for (JsonObjectConst row : board["updates"].as<JsonArrayConst>()) {
+        void *key = reinterpret_cast<void *>(static_cast<uintptr_t>(index++));
+        if (!isActive(row)) continue;
+        ++active;
+        auto *card = container(notes, LV_FLEX_FLOW_COLUMN);
+        String heading = String(personName(row["author_id"] | "")) + " | Free to talk";
+        heading += clockReady() ? " until " + localTime(row["expires_at"] | "") : " | Saved";
+        paragraph(card, heading.c_str());
+        const String seen = seenText(row);
+        if (seen.length()) paragraph(card, seen.c_str());
+        if (row["seen_at"][TD_PERSON].isNull() && clockReady()) button(card, "Seen", routineSeen, key);
+    }
+    if (!rows.size() && !active) paragraph(notes, board.isNull() ? "Waiting for shared board" : "No pinned notes");
     for (JsonObjectConst request : client.pending()) {
         String text = "Queued | ";
         text += displayText(request["body"] | (request["operation"] | ""));
         paragraph(notes, text.c_str());
     }
     setText(notice, client.notice());
+    refreshReminders();
 }
 
 void pin() {
@@ -151,11 +230,14 @@ void boardView(lv_obj_t *page) {
     lv_textarea_set_placeholder_text(entry, "Write a note");
     button(controls, "Pin", [](lv_event_t *) { pin(); });
     auto *quick = container(page, LV_FLEX_FLOW_ROW, 58);
-    for (const char *text : {TD_QUICK_ONE, TD_QUICK_TWO}) {
+    for (const char *text : {TD_QUICK_ONE, TD_QUICK_TWO, "On my way"}) {
         if (*text) button(quick, displayText(text).c_str(), [](lv_event_t *event) {
             client.enqueue("note.create", static_cast<const char *>(lv_event_get_user_data(event)));
         }, const_cast<char *>(text));
     }
+    button(quick, "Free to talk", [](lv_event_t *) { client.enqueueStatus(60); });
+    lv_obj_set_flex_flow(quick, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_height(quick, LV_SIZE_CONTENT);
     notes = container(page, LV_FLEX_FLOW_COLUMN, 120);
     lv_obj_set_flex_grow(notes, 1);
     notice = paragraph(page, "");
@@ -166,6 +248,44 @@ void boardView(lv_obj_t *page) {
     lv_obj_add_event_cb(entry, [](lv_event_t *) { visible(keyboard, true); }, LV_EVENT_CLICKED, nullptr);
     lv_obj_add_event_cb(keyboard, [](lv_event_t *) { pin(); }, LV_EVENT_READY, nullptr);
     lv_obj_add_event_cb(keyboard, [](lv_event_t *) { visible(keyboard, false); }, LV_EVENT_CANCEL, nullptr);
+}
+
+void scheduleReminder() {
+    static const char *targets[] = {"both", "self", "partner"};
+    static const unsigned delays[] = {5, 15, 30, 60, 120, 1440};
+    if (client.enqueueReminder(lv_textarea_get_text(remindEntry), targets[lv_dropdown_get_selected(target)],
+                               delays[lv_dropdown_get_selected(delayChoice)])) {
+        lv_textarea_set_text(remindEntry, "");
+        visible(remindKeyboard, false);
+    }
+}
+
+void reminderView(lv_obj_t *page) {
+    layout(page, LV_FLEX_FLOW_COLUMN);
+    auto *options = container(page, LV_FLEX_FLOW_ROW);
+    target = lv_dropdown_create(options);
+    lv_dropdown_set_options(target, "Both homes\nThis home\nOther home");
+    delayChoice = lv_dropdown_create(options);
+    lv_dropdown_set_options(delayChoice, "In 5 min\nIn 15 min\nIn 30 min\nIn 1 hour\nIn 2 hours\nIn 24 hours");
+    lv_dropdown_set_selected(delayChoice, 1);
+    auto *compose = container(page, LV_FLEX_FLOW_ROW);
+    remindEntry = lv_textarea_create(compose);
+    lv_obj_set_flex_grow(remindEntry, 1);
+    lv_obj_set_height(remindEntry, 44);
+    lv_textarea_set_one_line(remindEntry, true);
+    lv_textarea_set_max_length(remindEntry, 80);
+    lv_textarea_set_placeholder_text(remindEntry, "Reminder message");
+    button(compose, "Schedule", [](lv_event_t *) { scheduleReminder(); });
+    reminders = container(page, LV_FLEX_FLOW_COLUMN, 110);
+    lv_obj_set_flex_grow(reminders, 1);
+    remindNotice = paragraph(page, "");
+    remindKeyboard = lv_keyboard_create(page);
+    lv_obj_set_size(remindKeyboard, lv_pct(100), 155);
+    lv_keyboard_set_textarea(remindKeyboard, remindEntry);
+    visible(remindKeyboard, false);
+    lv_obj_add_event_cb(remindEntry, [](lv_event_t *) { visible(remindKeyboard, true); }, LV_EVENT_CLICKED, nullptr);
+    lv_obj_add_event_cb(remindKeyboard, [](lv_event_t *) { scheduleReminder(); }, LV_EVENT_READY, nullptr);
+    lv_obj_add_event_cb(remindKeyboard, [](lv_event_t *) { visible(remindKeyboard, false); }, LV_EVENT_CANCEL, nullptr);
 }
 
 String age(const char *at) {
@@ -218,10 +338,41 @@ String sourceText(JsonObjectConst source, bool currentWeather) {
     return output;
 }
 
+String commuteText(JsonObjectConst source, JsonObjectConst lineStatus) {
+    if (source.isNull()) return "No saved commute";
+    const char *fetched = source["fetched_at"] | "";
+    String result = displayText(source["station"] | "") + " | " + displayText(source["direction"] | "");
+    const bool stale = isStale(source, fetched);
+    if (!clockReady()) result += "\nWaiting for the clock";
+    else if (stale) result += "\nArrival predictions stale";
+    else if (source["data"].isNull()) result += "\nArrivals unavailable";
+    else {
+        unsigned count = 0;
+        time_t now = time(nullptr);
+        for (JsonObjectConst train : source["data"].as<JsonArrayConst>()) {
+            const auto at = utcTime(train["at"] | "");
+            if (at <= now) continue;
+            result += String("\n") + displayText(train["destination"] | "") + " | " + long((at - now + 59) / 60) + " min";
+            if (++count == 2) break;
+        }
+        if (!count) result += "\nNo upcoming trains reported";
+    }
+    if (*fetched) result += String("\nFetched ") + localTime(fetched);
+    const auto alerts = source["alerts"].as<JsonArrayConst>();
+    if (isStale(lineStatus, lineStatus["fetched_at"] | "")) result += "\nRoute status stale";
+    else if (!alerts.size()) result += "\nRoute status unavailable";
+    for (JsonObjectConst alert : alerts) {
+        result += String("\n") + displayText(alert["line"] | "") + " | " + displayText(alert["status"] | "");
+    }
+    return result;
+}
+
 void briefingView(lv_obj_t *page) {
     layout(page, LV_FLEX_FLOW_COLUMN, 14);
     demo = paragraph(page, "DEMO BRIEFING");
     visible(demo, false);
+    label(page, "Next trains", &lv_font_montserrat_22);
+    commute = paragraph(page, "Waiting for commute");
     label(page, "Weather", &lv_font_montserrat_22);
     weather = paragraph(page, "Unavailable");
     label(page, "TfL line status", &lv_font_montserrat_22);
@@ -239,6 +390,36 @@ lv_obj_t *slider(lv_obj_t *page, int lo, int hi, int value, lv_event_cb_t callba
     return control;
 }
 
+void adjustQuiet(lv_event_t *event) {
+    const auto action = reinterpret_cast<intptr_t>(lv_event_get_user_data(event));
+    bool start = abs(action) == 1;
+    auto &value = start ? quietStart : quietEnd;
+    value = (value + (action > 0 ? 15 : 1425)) % 1440;
+    if (saveRoomSettings) roomSettings.putUShort(start ? "start" : "end", value);
+}
+
+void refreshQuiet() {
+    struct tm local{};
+    if (clockReady()) {
+        auto now = time(nullptr);
+        localtime_r(&now, &local);
+    }
+    unsigned minute = local.tm_hour * 60 + local.tm_min;
+    bool active = quietEnabled && clockReady() && quietStart != quietEnd
+        && (quietStart < quietEnd ? minute >= quietStart && minute < quietEnd
+                                  : minute >= quietStart || minute < quietEnd);
+    unsigned level = active ? std::min(manualBrightness, 15U) : manualBrightness;
+    if (hasScreenBrightness() && level != appliedBrightness) {
+        screenBrightness(level);
+        appliedBrightness = level;
+    }
+    char message[80];
+    snprintf(message, sizeof(message), "%02u:%02u to %02u:%02u | %s",
+             quietStart / 60, quietStart % 60, quietEnd / 60, quietEnd % 60,
+             !quietEnabled ? "Off" : !clockReady() ? "Waiting for clock" : active ? "Active" : "Scheduled");
+    setText(quietLabel, message);
+}
+
 void roomView(lv_obj_t *page) {
     layout(page, LV_FLEX_FLOW_COLUMN, 14);
     label(page, "Room lighting", &lv_font_montserrat_22);
@@ -253,12 +434,32 @@ void roomView(lv_obj_t *page) {
     temperature = slider(page, 153, 500, 300, [](lv_event_t *e) {
         lamp.set(LampControl::Temperature, lv_slider_get_value(lv_event_get_target(e)));
     });
+    scenes = container(page, LV_FLEX_FLOW_ROW);
+    struct Scene { const char *name; int level; };
+    for (const auto &scene : {Scene{"Read", 80}, Scene{"Relax", 32}, Scene{"Night", 8}})
+        button(scenes, scene.name, [](lv_event_t *event) {
+            lamp.set(LampControl::Scene, reinterpret_cast<intptr_t>(lv_event_get_user_data(event)));
+        }, reinterpret_cast<void *>(static_cast<intptr_t>(scene.level)));
     if (hasScreenBrightness()) {
         label(page, "Screen brightness");
         slider(page, 12, 100, 78, [](lv_event_t *e) {
-            screenBrightness(lv_slider_get_value(lv_event_get_target(e)));
+            manualBrightness = lv_slider_get_value(lv_event_get_target(e));
+            refreshQuiet();
         });
     }
+    label(page, "Quiet hours", &lv_font_montserrat_22);
+    quietLabel = paragraph(page, "");
+    auto *toggleRow = container(page, LV_FLEX_FLOW_ROW);
+    quietButton = button(toggleRow, quietEnabled ? "Turn off" : "Turn on", [](lv_event_t *) {
+        quietEnabled = !quietEnabled;
+        if (saveRoomSettings) roomSettings.putBool("enabled", quietEnabled);
+        setText(lv_obj_get_child(quietButton, 0), quietEnabled ? "Turn off" : "Turn on");
+        refreshQuiet();
+    });
+    auto *times = container(page, LV_FLEX_FLOW_ROW_WRAP);
+    for (intptr_t action : {-1, 1, -2, 2})
+        button(times, action == -1 ? "Start -" : action == 1 ? "Start +" : action == -2 ? "End -" : "End +",
+               adjustQuiet, reinterpret_cast<void *>(action));
     if (environment.reading().status == EnvironmentStatus::Disabled)
         label(page, "Sensor not connected");
 }
@@ -282,6 +483,8 @@ void refreshRoom() {
     setText(lampStatus, detail);
     setText(powerLabel, state.power ? "Turn off" : "Turn on");
     visible(powerButton, available);
+    visible(scenes, dim);
+    refreshQuiet();
     visible(brightnessLabel, dim);
     visible(lv_obj_get_parent(brightness), dim);
     visible(temperatureLabel, warm);
@@ -354,6 +557,7 @@ void startUi() {
     boardView(lv_tabview_add_tab(tabs, "Board"));
     briefingView(lv_tabview_add_tab(tabs, "Briefing"));
     roomView(lv_tabview_add_tab(tabs, "Room"));
+    reminderView(lv_tabview_add_tab(tabs, "Remind"));
     connectView(lv_tabview_add_tab(tabs, "Connect"));
 }
 }
@@ -363,6 +567,12 @@ void setup() {
     if (!startBoard()) {
         Serial.println("Display initialization failed. Check PCB revision and PSRAM settings.");
         return;
+    }
+    saveRoomSettings = roomSettings.begin("room", false);
+    if (saveRoomSettings) {
+        quietEnabled = roomSettings.getBool("enabled", true);
+        quietStart = roomSettings.getUShort("start", quietStart) % 1440;
+        quietEnd = roomSettings.getUShort("end", quietEnd) % 1440;
     }
     startUi();
     client.begin();
@@ -377,21 +587,31 @@ void loop() {
     lv_tick_inc(now - updatedAt);
     updatedAt = now;
     client.tick();
-    if (boardChanges != client.changes()) {
+    static bool clockWasReady = false;
+    bool ready = clockReady();
+    if (boardChanges != client.changes() || ready != clockWasReady
+        || (ready && nextRoutineAt && time(nullptr) >= nextRoutineAt)) {
+        clockWasReady = ready;
         boardChanges = client.changes();
         refreshBoard();
     }
     if (now - lastUi >= 300) {
         lastUi = now;
         String connection = client.online() ? "Connected" : "Offline";
-        if (!client.online() && !client.board().isNull())
+        if (remindersDue) connection += String(" | ") + remindersDue + " due";
+        else if (!client.online() && !client.board().isNull())
             connection += " · saved " + age(client.board()["generated_at"] | "");
         setText(status, connection);
         auto feed = client.feed();
         visible(demo, feed["demo"] == true);
         static unsigned renderedFeed = ~0U;
-        static time_t renderedMinute = 0;
-        const time_t minute = clockReady() ? time(nullptr) / 60 : 0;
+        static time_t renderedMinute = 0, renderedArrivals = 0;
+        const time_t epoch = ready ? time(nullptr) : 0;
+        const time_t minute = epoch / 60;
+        if (renderedFeed != client.feedChanges() || renderedArrivals != epoch / 5) {
+            renderedArrivals = epoch / 5;
+            setText(commute, commuteText(feed["commute"].as<JsonObjectConst>(), feed["tfl"].as<JsonObjectConst>()));
+        }
         if (renderedFeed != client.feedChanges() || renderedMinute != minute) {
             renderedFeed = client.feedChanges();
             renderedMinute = minute;
