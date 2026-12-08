@@ -96,12 +96,6 @@ void BoardClient::begin() {
     } else notice_ = "Storage unavailable";
     if (!outbox_.is<JsonArray>()) outbox_.to<JsonArray>();
     inbox_ = xQueueCreate(6, sizeof(Incoming *));
-    if (device.wifiSsid[0]) {
-        WiFi.persistent(false);
-        WiFi.mode(WIFI_STA);
-        WiFi.setAutoReconnect(true);
-        WiFi.begin(device.wifiSsid, device.wifiPassword);
-    }
 }
 
 void BoardClient::load(const char *path, JsonDocument &doc, size_t limit) const {

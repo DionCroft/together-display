@@ -36,7 +36,11 @@ The built-in LVGL Montserrat font provides basic Latin text and a fixed subset o
 
 ## Connect view
 
-Set `TD_PHONE_URL` in each display's private header to the corresponding note-form URL from [local phone setup](../docs/deployment.md). The phone must be able to reach the bridge on the private network. Set `TD_WIFI_JOIN_QR` to an optional complete `WIFI:` payload, for example `WIFI:S:Example Guest;T:WPA;P:placeholder-password;;`. Use the appropriate Wi-Fi QR escaping for special characters. The **Join Wi-Fi** button displays a code for the scanning phone to join the guest network. Keep the firmware image and private header private if they contain these values. [ZXing Wi-Fi QR format](https://github.com/zxing/zxing/wiki/Barcode-Contents#wifi-network-config-android-ios-11)
+Use **Connect → Set up Wi-Fi** to join or change the display's home network without rebuilding its firmware. On a provisioned display with no saved Wi-Fi, the Connect tab opens at boot. Scan the QR with the phone camera and accept the temporary `Together-…` Wi-Fi network. Enter the home 2.4 GHz Wi-Fi name and WPA2 Personal password in the setup form. If the form does not open, stay connected to the temporary network and visit `http://192.168.4.1` in a browser.
+
+The display saves new credentials in NVS after joining and getting an IP address. Cancelling, waiting five minutes without submitting, or entering credentials that cannot connect closes the setup network and restores the previous Wi-Fi settings. If the Connect tab says **Wi-Fi connected** while the header remains **Offline**, check the broker route, time and credentials. USB commissioning still supplies the display's identity, broker and OTA trust. Later signed updates preserve the saved Wi-Fi.
+
+Set `TD_PHONE_URL` in each display's private header to the corresponding note-form URL from [local phone setup](../docs/deployment.md). The phone must be able to reach the bridge on the private network. Set `TD_WIFI_JOIN_QR` to an optional complete `WIFI:` payload, for example `WIFI:S:Example Guest;T:WPA;P:placeholder-password;;`. Use the appropriate Wi-Fi QR escaping for special characters. The **Guest Wi-Fi** button displays a code for the scanning phone to join the guest network. Keep the firmware image and private header private if they contain these values. [ZXing Wi-Fi QR format](https://github.com/zxing/zxing/wiki/Barcode-Contents#wifi-network-config-android-ios-11)
 
 ## Appearance and photos
 

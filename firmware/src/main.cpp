@@ -7,6 +7,7 @@
 #include "environment.hpp"
 #include "lighting.hpp"
 #include "ota.hpp"
+#include "wifi_setup.hpp"
 
 namespace {
 BoardClient client;
@@ -595,15 +596,58 @@ struct ConnectCode {
 
 ConnectCode PhoneCode{nullptr, "Scan on the same network to pin a note."};
 ConnectCode WifiCode{nullptr, "Scan with your phone to join the room Wi-Fi."};
-lv_obj_t *connectQr;
-lv_obj_t *connectHint;
+lv_obj_t *connectQr, *connectFrame, *connectHint, *wifiLabel, *setupButton, *cancelSetupButton, *roomCodes;
+WifiSetup renderedSetup;
+bool redrawSetup;
+
+void renderConnectCode(const char *payload, const char *hint) {
+    const bool ready = connectQr && payload && lv_qrcode_update(connectQr, payload, strlen(payload)) == LV_RES_OK;
+    visible(connectFrame, ready);
+    lv_label_set_text(connectHint, !payload || ready ? hint : "Connection code could not be drawn");
+}
 
 void showConnectCode(lv_event_t *event) {
-    if (!connectQr) return;
     auto *code = static_cast<const ConnectCode *>(lv_event_get_user_data(event));
-    bool ready = lv_qrcode_update(connectQr, code->payload, strlen(code->payload)) == LV_RES_OK;
-    visible(connectQr, ready);
-    lv_label_set_text(connectHint, ready ? code->hint : "Connection code could not be drawn");
+    renderConnectCode(code->payload, code->hint);
+}
+
+void refreshWifiSetup() {
+    const auto setup = wifiSetup();
+    setText(wifiLabel, wifiConnected() ? "Wi-Fi connected" : "Wi-Fi disconnected");
+    if (setup == renderedSetup && !redrawSetup) return;
+    renderedSetup = setup;
+    redrawSetup = false;
+    const bool active = setup == WifiSetup::Starting || setup == WifiSetup::Scanning || setup == WifiSetup::Joining;
+    visible(setupButton, !active);
+    visible(cancelSetupButton, active);
+    visible(roomCodes, !active && (*PhoneCode.payload || *WifiCode.payload));
+    switch (setup) {
+    case WifiSetup::Starting:
+        renderConnectCode(nullptr, "Starting the setup network…");
+        break;
+    case WifiSetup::Scanning:
+        renderConnectCode(wifiSetupCode(),
+            "Scan to join the setup network. If the form does not open, visit http://192.168.4.1");
+        break;
+    case WifiSetup::Joining:
+        renderConnectCode(nullptr, "Joining your home Wi-Fi…");
+        break;
+    case WifiSetup::Saved:
+        renderConnectCode(nullptr, "Wi-Fi saved for this display.");
+        break;
+    case WifiSetup::Rejected:
+        renderConnectCode(nullptr, "Could not join. Check the 2.4 GHz network name and password, then try again.");
+        break;
+    case WifiSetup::Unavailable:
+        renderConnectCode(nullptr, "Could not complete Wi-Fi setup. Try again.");
+        break;
+    case WifiSetup::Expired:
+        renderConnectCode(nullptr, "Setup timed out. Tap Set up Wi-Fi to try again.");
+        break;
+    case WifiSetup::Idle:
+        renderConnectCode(nullptr, "Use your phone to connect this display to home Wi-Fi.");
+        break;
+    }
 }
 
 lv_obj_t *updateLabel;
@@ -611,32 +655,27 @@ lv_obj_t *updateLabel;
 void connectView(lv_obj_t *page) {
     PhoneCode.payload = device.phoneUrl;
     WifiCode.payload = device.wifiQr;
-    layout(page, LV_FLEX_FLOW_COLUMN, 14);
+    layout(page, LV_FLEX_FLOW_COLUMN, 10);
     updateLabel = paragraph(page, "");
+    wifiLabel = paragraph(page, "");
     auto *row = container(page, LV_FLEX_FLOW_ROW);
-    if (*PhoneCode.payload) button(row, "Send a note", showConnectCode, const_cast<ConnectCode *>(&PhoneCode));
-    if (*WifiCode.payload) button(row, "Join Wi-Fi", showConnectCode, const_cast<ConnectCode *>(&WifiCode));
-    if (!*PhoneCode.payload && !*WifiCode.payload) {
-        paragraph(page, "Connection codes setup needed");
-        return;
-    }
-    connectHint = paragraph(page, "Choose a connection code");
+    setupButton = button(row, "Set up Wi-Fi", [](lv_event_t *) { beginWifiSetup(); });
+    cancelSetupButton = button(row, "Cancel setup", [](lv_event_t *) { cancelWifiSetup(); });
+    roomCodes = container(page, LV_FLEX_FLOW_ROW);
+    if (*PhoneCode.payload) button(roomCodes, "Send a note", showConnectCode, &PhoneCode);
+    if (*WifiCode.payload) button(roomCodes, "Guest Wi-Fi", showConnectCode, &WifiCode);
+    connectHint = paragraph(page, "");
     // Keep a four-module white quiet zone around the encoded modules.
-    auto *frame = container(page, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_width(frame, LV_SIZE_CONTENT);
-    lv_obj_set_style_bg_opa(frame, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(frame, lv_color_white(), 0);
-    lv_obj_set_style_pad_all(frame, 32, 0);
-    connectQr = lv_qrcode_create(frame, 184, lv_color_black(), lv_color_white());
-    if (connectQr == nullptr) {
-        visible(frame, false);
-        lv_label_set_text(connectHint, "Connection code could not be drawn");
-        lv_obj_add_state(row, LV_STATE_DISABLED);
-    } else if (*PhoneCode.payload && lv_qrcode_update(connectQr, PhoneCode.payload, strlen(PhoneCode.payload)) == LV_RES_OK) {
-        lv_label_set_text(connectHint, PhoneCode.hint);
-    } else {
-        visible(connectQr, false);
-    }
+    connectFrame = container(page, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_width(connectFrame, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(connectFrame, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(connectFrame, lv_color_white(), 0);
+    lv_obj_set_style_pad_all(connectFrame, 25, 0);
+    connectQr = lv_qrcode_create(connectFrame, 172, lv_color_black(), lv_color_white());
+    redrawSetup = true;
+    refreshWifiSetup();
+    if (wifiSetup() == WifiSetup::Idle && *PhoneCode.payload)
+        renderConnectCode(PhoneCode.payload, PhoneCode.hint);
 }
 
 void startUi() {
@@ -712,7 +751,9 @@ void setup() {
         quietEnd = roomSettings.getUShort("end", quietEnd) % 1440;
     }
     loadDeviceConfig();
+    startWifi();
     startUi();
+    if (!hasWifiSettings()) lv_tabview_set_act(tabs, 4, LV_ANIM_OFF);
     client.begin();
     lamp.begin();
     startUpdates();
@@ -761,6 +802,7 @@ void loop() {
             setText(travel, sourceText(feed["tfl"].as<JsonObjectConst>(), false));
         }
         refreshRoom();
+        refreshWifiSetup();
         setText(updateLabel, String(updateStatus()) + " | Build " + updateSequence());
     }
     lv_timer_handler();

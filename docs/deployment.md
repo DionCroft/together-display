@@ -24,7 +24,7 @@ To enable the phone form on a bridge, copy [phone.example.json](../examples/phon
 
 For a simulator, `--phone-access` generates the two links for the session automatically. The Windows host and its network must allow the phone to reach the selected listener.
 
-Each display is provisioned separately using `firmware/include/device.local.hpp` with its own MQTT identity, Wi-Fi credentials, participant name and POSIX timezone. See the [firmware instructions](../firmware/README.md). Keep the resulting binaries private when credentials are compiled in. The demo already generates isolated credentials and does not need this provisioning.
+Each display is provisioned separately using `firmware/include/device.local.hpp` with its own MQTT identity, participant name and POSIX timezone. Leave the Wi-Fi name and password blank to let the person at that home enter them locally using **Connect → Set up Wi-Fi**. Set `TD_SAVE_DEVICE_CONFIG` to 1 for the USB commissioning build so a later OTA update keeps the broker, identity and update settings. Keep the resulting binaries private when credentials are compiled in. The demo already generates isolated credentials and does not need this provisioning. See the [firmware instructions](../firmware/README.md).
 
 For a running SQLite backup use the SQLite backup API or `sqlite3 /var/lib/together/board.sqlite3 ".backup /secure/path/together.sqlite3"`. Keep the whole database, including command receipts. To restore, stop the service and replace the database with a consistent backup. Clear the displays' local board snapshot only if its cached revision exceeds the restored one, preserving `/outbox.json` and BLE NVS. Keep provisioning IDs stable when replacing a device.
 
