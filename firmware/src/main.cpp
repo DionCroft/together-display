@@ -218,7 +218,12 @@ void openPhoto(lv_event_t *event) {
     button(toolbar, "Back", [](lv_event_t *) { closePhoto(); });
     if (note["seen_at"][device.person].isNull()) {
         photoSeen = button(toolbar, "Seen", [](lv_event_t *) {
-            if (client.enqueue("note.seen", client.photo().id())) closePhoto();
+            if (client.enqueue("note.seen", client.photo().id())) {
+                closePhoto();
+            } else {
+                setText(photoCaption, client.notice());
+                visible(photoCaption, true);
+            }
         });
         lv_obj_add_state(photoSeen, LV_STATE_DISABLED);
     }

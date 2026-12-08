@@ -116,9 +116,14 @@ bool BoardClient::save(const char *path, JsonDocument const &doc) const {
     File file = LittleFS.open(temporary, "w");
     if (!file) return false;
     const size_t expected = measureJson(doc);
-    const bool complete = serializeJson(doc, file) == expected && file.size() == expected;
+    const size_t written = serializeJson(doc, file);
+    // Arduino's VFS uses buffered stdio. Check the on-disk size after flushing.
+    file.flush();
+    const bool complete = written == expected && file.size() == expected;
     file.close();
-    return complete && LittleFS.rename(temporary, path);
+    if (complete && LittleFS.rename(temporary, path)) return true;
+    LittleFS.remove(temporary);
+    return false;
 }
 
 bool BoardClient::online() const {
