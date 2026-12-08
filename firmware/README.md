@@ -22,6 +22,8 @@ pio run -d firmware -e portable -e guition-panel-check -e guition-4848s040
 
 The physical profile is for the Guition `ESP32-4848S040` family from the manufacturer demo. Verify the actual units before selecting it. Follow the [hardware bring-up](../docs/hardware-bringup.md) sequence to identify the board, run its factory demo, and use the touch-check build.
 
+The Guition profile turns the picture 90° anticlockwise so the case can sit with its USB-C edge at the bottom. Touch follows the same orientation in the application and in the panel check.
+
 ## Configure each display
 
 Copy `include/device.local.example.hpp` to `include/device.local.hpp`. Set each display's name, matching broker device/board/location IDs, participant IDs, Wi-Fi credentials, TLS broker hostname and trusted CA PEM. Set quick reply text and POSIX timezone for the home. The SDK validates certificates and hostnames. It starts MQTT once an NTP clock is available. Before synchronization, local actions and cached values work, and age is labelled unavailable.

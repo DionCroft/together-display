@@ -100,6 +100,12 @@ bool startBoard() {
     displayDriver.ver_res = Height;
     displayDriver.flush_cb = flush;
     displayDriver.draw_buf = &buffer;
+#ifdef TOGETHER_GUITION_4848S040
+    // LVGL names the clockwise case rotation. The image turns anticlockwise,
+    // and LVGL converts native GT911 coordinates to match it.
+    displayDriver.sw_rotate = 1;
+    displayDriver.rotated = LV_DISP_ROT_90;
+#endif
     if (!lv_disp_drv_register(&displayDriver)) return false;
 #ifdef TOGETHER_GUITION_4848S040
     lv_indev_drv_init(&inputDriver);
