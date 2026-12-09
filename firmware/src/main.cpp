@@ -14,7 +14,7 @@ BoardClient client;
 Lighting lamp;
 DisabledSensor environment;
 lv_obj_t *status, *notes, *notice, *entry, *keyboard, *weather, *travel, *demo;
-lv_obj_t *commute, *reminders, *remindEntry, *remindKeyboard, *target, *delayChoice, *remindNotice;
+lv_obj_t *commute, *commuteRoute, *weatherValue, *reminders, *remindEntry, *remindKeyboard, *target, *delayChoice, *remindNotice;
 lv_obj_t *scenes, *quietLabel, *quietButton;
 lv_obj_t *photoView, *photoCaption, *photoSeen, *picture;
 Preferences roomSettings;
@@ -113,10 +113,39 @@ lv_obj_t *container(lv_obj_t *parent, lv_flex_flow_t flow, lv_coord_t height = L
     return obj;
 }
 
-lv_obj_t *paragraph(lv_obj_t *parent, const char *text) {
-    auto *item = label(parent, text);
+lv_obj_t *paragraph(lv_obj_t *parent, const char *text, const lv_font_t *font = &lv_font_montserrat_20) {
+    auto *item = label(parent, text, font);
     lv_obj_set_width(item, lv_pct(100));
     lv_label_set_long_mode(item, LV_LABEL_LONG_WRAP);
+    return item;
+}
+
+lv_obj_t *secondaryText(lv_obj_t *parent, const char *text) {
+    auto *item = paragraph(parent, text, &lv_font_montserrat_18);
+    lv_obj_set_style_text_color(item, lv_color_hex(palette->secondary), 0);
+    return item;
+}
+
+lv_obj_t *panel(lv_obj_t *parent) {
+    auto *item = container(parent, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_bg_color(item, lv_color_hex(palette->card), 0);
+    lv_obj_set_style_bg_opa(item, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(item, 10, 0);
+    lv_obj_set_style_border_color(item, lv_color_hex(palette->border), 0);
+    lv_obj_set_style_border_width(item, 1, 0);
+    lv_obj_set_style_pad_gap(item, 4, 0);
+    lv_obj_clear_flag(item, LV_OBJ_FLAG_SCROLLABLE);
+    return item;
+}
+
+lv_obj_t *choice(lv_obj_t *parent, const char *options, lv_coord_t width) {
+    auto *item = lv_dropdown_create(parent);
+    lv_obj_set_size(item, width, 44);
+    lv_obj_set_style_bg_color(item, lv_color_hex(palette->field), 0);
+    lv_obj_set_style_text_color(item, lv_color_hex(palette->text), 0);
+    lv_obj_set_style_border_color(item, lv_color_hex(palette->border), 0);
+    lv_obj_set_style_border_width(item, 1, 0);
+    lv_dropdown_set_options(item, options);
     return item;
 }
 
@@ -170,20 +199,21 @@ void refreshReminders() {
         ++count;
         bool due = addressed && clockReady() && utcTime(row["due_at"] | "") <= time(nullptr)
             && row["seen_at"][device.person].isNull();
-        auto *card = container(reminders, LV_FLEX_FLOW_COLUMN);
+        auto *card = panel(reminders);
         String heading = due ? "Due | " : "";
         heading += localTime(row["due_at"] | "") + " | " + (shared ? "Both homes" : personName(recipient));
-        paragraph(card, heading.c_str());
+        secondaryText(card, heading.c_str());
         paragraph(card, displayText(row["body"] | "").c_str());
         const String seen = seenText(row);
-        if (seen.length()) paragraph(card, seen.c_str());
+        if (seen.length()) secondaryText(card, seen.c_str());
         if (due) {
             ++remindersDue;
             button(card, "Seen", routineSeen, key);
         }
     }
-    if (!count) paragraph(reminders, "No active reminders");
+    if (!count) secondaryText(reminders, "No active reminders");
     setText(remindNotice, client.notice());
+    visible(remindNotice, client.notice().length() != 0);
 }
 
 void noteAction(lv_event_t *event) {
@@ -256,15 +286,12 @@ void refreshBoard() {
         if (!pinned) closePhoto();
     }
     for (JsonObjectConst note : rows) {
-        auto *card = container(notes, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_style_bg_color(card, lv_color_hex(palette->card), 0);
-        lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-        lv_obj_set_style_radius(card, 8, 0);
+        auto *card = panel(notes);
         const char *author = note["author_id"] | "";
-        paragraph(card, (String(personName(author)) + "  |  " + localTime(note["created_at"] | "")).c_str());
-        paragraph(card, displayText(note["body"] | "").c_str());
+        secondaryText(card, (String(personName(author)) + "  |  " + localTime(note["created_at"] | "")).c_str());
+        paragraph(card, displayText(note["body"] | "").c_str(), &lv_font_montserrat_22);
         const String acknowledgements = seenText(note);
-        if (acknowledgements.length()) paragraph(card, acknowledgements.c_str());
+        if (acknowledgements.length()) secondaryText(card, acknowledgements.c_str());
         auto *actions = container(card, LV_FLEX_FLOW_ROW_WRAP);
         if (!note["photo"].isNull()) button(actions, "Open photo", openPhoto);
         if (note["seen_at"][device.person].isNull())
@@ -293,6 +320,7 @@ void refreshBoard() {
         paragraph(notes, text.c_str());
     }
     setText(notice, client.notice());
+    visible(notice, client.notice().length() != 0);
     refreshReminders();
 }
 
@@ -347,10 +375,8 @@ void scheduleReminder() {
 void reminderView(lv_obj_t *page) {
     layout(page, LV_FLEX_FLOW_COLUMN);
     auto *options = container(page, LV_FLEX_FLOW_ROW);
-    target = lv_dropdown_create(options);
-    lv_dropdown_set_options(target, "Both homes\nThis home\nOther home");
-    delayChoice = lv_dropdown_create(options);
-    lv_dropdown_set_options(delayChoice, "In 5 min\nIn 15 min\nIn 30 min\nIn 1 hour\nIn 2 hours\nIn 24 hours");
+    target = choice(options, "Both homes\nThis home\nOther home", 192);
+    delayChoice = choice(options, "In 5 min\nIn 15 min\nIn 30 min\nIn 1 hour\nIn 2 hours\nIn 24 hours", 160);
     lv_dropdown_set_selected(delayChoice, 1);
     auto *compose = container(page, LV_FLEX_FLOW_ROW);
     remindEntry = messageField(compose);
@@ -384,7 +410,7 @@ bool isStale(JsonObjectConst source, const char *at) {
         || (clockReady() && fetched && time(nullptr) - fetched >= (source["stale_after_seconds"] | 0));
 }
 
-String sourceText(JsonObjectConst source, bool currentWeather) {
+String sourceText(JsonObjectConst source) {
     const char *fetched = source["fetched_at"] | "";
     String output;
     if (source["data"].isNull()) output = "Unavailable";
@@ -398,26 +424,28 @@ String sourceText(JsonObjectConst source, bool currentWeather) {
         output += String("\nSource time ") + localTime(observed);
     if (const char *reason = source["reason"] | static_cast<const char *>(nullptr))
         output += String("\n") + displayText(reason);
-    if (currentWeather && !source["data"].isNull()) {
-        output += String("\n") + String(source["data"]["temperature_c"].as<float>(), 1) + " °C  |  "
-                + displayText(source["data"]["description"] | "");
-    } else if (!currentWeather && !source["data"].isNull()) {
-        const char *headings[] = {"Affected", "Good service", "Status unavailable"};
-        for (unsigned group = 0; group < 3; ++group) {
-            bool heading = false;
-            for (JsonObjectConst line : source["data"].as<JsonArrayConst>()) {
-                const char *value = line["status"] | "Unknown";
-                const unsigned kind = !strcmp(value, "Good Service") ? 1
-                    : (!strcmp(value, "Unknown") || !strcmp(value, "Unavailable")) ? 2 : 0;
-                if (kind != group) continue;
-                if (!heading) {
-                    output += String("\n\n") + headings[group];
-                    heading = true;
-                }
-                output += String("\n") + displayText(line["line"] | "") + "  |  " + displayText(value);
+    return output;
+}
+
+String lineStatusText(JsonArrayConst lines) {
+    if (lines.isNull()) return "";
+    String output;
+    const char *headings[] = {"Affected", "Good service", "Status unavailable"};
+    for (unsigned group = 0; group < 3; ++group) {
+        bool heading = false;
+        for (JsonObjectConst line : lines) {
+            const char *value = line["status"] | "Unknown";
+            const unsigned kind = !strcmp(value, "Good Service") ? 1
+                : (!strcmp(value, "Unknown") || !strcmp(value, "Unavailable")) ? 2 : 0;
+            if (kind != group) continue;
+            if (!heading) {
+                if (output.length()) output += "\n\n";
+                output += headings[group];
+                heading = true;
             }
-            if (group == 0 && !heading) output += "\n\nNo disruptions reported";
+            output += String("\n") + displayText(line["line"] | "") + "  |  " + displayText(value);
         }
+        if (group == 0 && !heading) output = "No disruptions reported";
     }
     return output;
 }
@@ -425,49 +453,70 @@ String sourceText(JsonObjectConst source, bool currentWeather) {
 String commuteText(JsonObjectConst source, JsonObjectConst lineStatus) {
     if (source.isNull()) return "No saved commute";
     const char *fetched = source["fetched_at"] | "";
-    String result = displayText(source["station"] | "") + " | " + displayText(source["direction"] | "");
+    String result;
     const bool stale = isStale(source, fetched);
-    if (!clockReady()) result += "\nWaiting for the clock";
-    else if (stale) result += "\nArrival predictions stale";
-    else if (source["data"].isNull()) result += "\nArrivals unavailable";
+    if (!clockReady()) result = "Waiting for the clock";
+    else if (stale) result = "Arrival predictions stale";
+    else if (source["data"].isNull()) result = "Arrivals unavailable";
     else {
         unsigned count = 0;
         time_t now = time(nullptr);
         for (JsonObjectConst train : source["data"].as<JsonArrayConst>()) {
             const auto at = utcTime(train["at"] | "");
             if (at <= now) continue;
-            result += String("\n") + displayText(train["destination"] | "") + " | " + long((at - now + 59) / 60) + " min";
+            if (count) result += '\n';
+            result += displayText(train["destination"] | "") + " | " + long((at - now + 59) / 60) + " min";
             if (++count == 2) break;
         }
-        if (!count) result += "\nNo upcoming trains reported";
+        if (!count) result = "No upcoming trains reported";
     }
-    if (*fetched) result += String("\nFetched ") + localTime(fetched);
     const auto alerts = source["alerts"].as<JsonArrayConst>();
     if (isStale(lineStatus, lineStatus["fetched_at"] | "")) result += "\nRoute status stale";
     else if (!alerts.size()) result += "\nRoute status unavailable";
     for (JsonObjectConst alert : alerts) {
         result += String("\n") + displayText(alert["line"] | "") + " | " + displayText(alert["status"] | "");
     }
+    if (*fetched) result += String("\nFetched ") + localTime(fetched);
     return result;
 }
 
+lv_obj_t *travelSource;
+
 void briefingView(lv_obj_t *page) {
-    layout(page, LV_FLEX_FLOW_COLUMN, 14);
+    layout(page, LV_FLEX_FLOW_COLUMN, 10);
     demo = paragraph(page, "DEMO BRIEFING");
     visible(demo, false);
-    label(page, "Next trains", &lv_font_montserrat_22);
-    commute = paragraph(page, "Waiting for commute");
-    label(page, "Weather", &lv_font_montserrat_22);
-    weather = paragraph(page, "Unavailable");
-    label(page, "TfL line status", &lv_font_montserrat_22);
-    travel = paragraph(page, "Unavailable");
+    auto *arrivalsCard = panel(page);
+    auto *arrivalsHeading = container(arrivalsCard, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_all(arrivalsHeading, 0, 0);
+    lv_obj_set_flex_align(arrivalsHeading, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    label(arrivalsHeading, "Next trains", &lv_font_montserrat_22);
+    commuteRoute = secondaryText(arrivalsHeading, "");
+    lv_obj_set_style_text_align(commuteRoute, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_set_flex_grow(commuteRoute, 1);
+    commute = paragraph(arrivalsCard, "Waiting for commute", &lv_font_montserrat_18);
+    auto *weatherCard = panel(page);
+    label(weatherCard, "Weather", &lv_font_montserrat_22);
+    weatherValue = paragraph(weatherCard, "", &lv_font_montserrat_22);
+    visible(weatherValue, false);
+    weather = secondaryText(weatherCard, "Unavailable");
+    auto *travelCard = panel(page);
+    label(travelCard, "TfL line status", &lv_font_montserrat_22);
+    travelSource = secondaryText(travelCard, "Unavailable");
+    travel = paragraph(travelCard, "", &lv_font_montserrat_18);
+    visible(travel, false);
 }
 
 lv_obj_t *slider(lv_obj_t *page, int lo, int hi, int value, lv_event_cb_t callback) {
-    auto *area = container(page, LV_FLEX_FLOW_COLUMN, 44);
-    lv_obj_set_style_pad_top(area, 12, 0);
+    auto *area = container(page, LV_FLEX_FLOW_COLUMN, 38);
+    lv_obj_set_style_pad_top(area, 8, 0);
     auto *control = lv_slider_create(area);
     lv_obj_set_size(control, lv_pct(94), 20);
+    lv_obj_set_style_bg_color(control, lv_color_hex(palette->field), LV_PART_MAIN);
+    lv_obj_set_style_border_color(control, lv_color_hex(palette->border), LV_PART_MAIN);
+    lv_obj_set_style_border_width(control, 1, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(control, lv_color_hex(palette->secondary), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(control, lv_color_hex(palette->secondary), LV_PART_KNOB);
     lv_slider_set_range(control, lo, hi);
     lv_slider_set_value(control, value, LV_ANIM_OFF);
     lv_obj_add_event_cb(control, callback, LV_EVENT_RELEASED, nullptr);
@@ -505,31 +554,23 @@ void refreshQuiet() {
 }
 
 void roomView(lv_obj_t *page) {
-    layout(page, LV_FLEX_FLOW_COLUMN, 14);
+    layout(page, LV_FLEX_FLOW_COLUMN, 10);
+    lv_obj_set_style_pad_gap(page, 6, 0);
     auto *appearance = container(page, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(appearance, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     label(appearance, "Theme");
-    auto *themes = lv_dropdown_create(appearance);
-    lv_dropdown_set_options(themes, "Petal\nFocus\nDark");
+    auto *themes = choice(appearance, "Petal\nFocus\nDark", 156);
     lv_dropdown_set_selected(themes, themeIndex);
     lv_obj_add_event_cb(themes, [](lv_event_t *event) {
         requestedTheme = lv_dropdown_get_selected(lv_event_get_target(event));
     }, LV_EVENT_VALUE_CHANGED, nullptr);
     label(page, "Room lighting", &lv_font_montserrat_22);
-    lampStatus = paragraph(page, "");
-    hueScanButton = button(page, "Find Hue bulb", [](lv_event_t *) {
-        if (!lamp.scanHue()) setText(hueSetupHint, "Could not start the Bluetooth scan.");
-    });
-    hueSetupHint = paragraph(page, "");
-    for (uintptr_t index = 0; index < MaxHueCandidates; ++index) {
-        hueChoices[index] = button(page, "", [](lv_event_t *event) {
-            const auto candidate = reinterpret_cast<uintptr_t>(lv_event_get_user_data(event));
-            if (!lamp.pairHue(candidate, displayedHueScan)) setText(hueSetupHint, "Could not start pairing.");
-        }, reinterpret_cast<void *>(index));
-        lv_obj_set_width(hueChoices[index], lv_pct(100));
-        visible(hueChoices[index], false);
-    }
-    powerButton = button(page, "Turn on", [](lv_event_t *) { lamp.set(LampControl::Power, !lamp.state().power); });
+    auto *powerRow = container(page, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_all(powerRow, 0, 0);
+    lv_obj_set_flex_align(powerRow, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lampStatus = secondaryText(powerRow, "");
+    lv_obj_set_flex_grow(lampStatus, 1);
+    powerButton = button(powerRow, "Turn on", [](lv_event_t *) { lamp.set(LampControl::Power, !lamp.state().power); });
     powerLabel = lv_obj_get_child(powerButton, 0);
     brightnessLabel = label(page, "Lamp brightness");
     brightness = slider(page, 1, 100, 50, [](lv_event_t *e) {
@@ -539,12 +580,28 @@ void roomView(lv_obj_t *page) {
     temperature = slider(page, 153, 500, 300, [](lv_event_t *e) {
         lamp.set(LampControl::Temperature, lv_slider_get_value(lv_event_get_target(e)));
     });
-    scenes = container(page, LV_FLEX_FLOW_ROW);
+    auto *lightingActions = container(page, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_style_pad_all(lightingActions, 0, 0);
+    scenes = container(lightingActions, LV_FLEX_FLOW_ROW);
+    lv_obj_set_width(scenes, LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_all(scenes, 0, 0);
     struct Scene { const char *name; int level; };
     for (const auto &scene : {Scene{"Read", 80}, Scene{"Relax", 32}, Scene{"Night", 8}})
         button(scenes, scene.name, [](lv_event_t *event) {
             lamp.set(LampControl::Scene, reinterpret_cast<intptr_t>(lv_event_get_user_data(event)));
         }, reinterpret_cast<void *>(static_cast<intptr_t>(scene.level)));
+    hueScanButton = button(lightingActions, "Find Hue bulb", [](lv_event_t *) {
+        if (!lamp.scanHue()) setText(hueSetupHint, "Could not start the Bluetooth scan.");
+    });
+    hueSetupHint = secondaryText(page, "");
+    for (uintptr_t index = 0; index < MaxHueCandidates; ++index) {
+        hueChoices[index] = button(page, "", [](lv_event_t *event) {
+            const auto candidate = reinterpret_cast<uintptr_t>(lv_event_get_user_data(event));
+            if (!lamp.pairHue(candidate, displayedHueScan)) setText(hueSetupHint, "Could not start pairing.");
+        }, reinterpret_cast<void *>(index));
+        lv_obj_set_width(hueChoices[index], lv_pct(100));
+        visible(hueChoices[index], false);
+    }
     if (hasScreenBrightness()) {
         label(page, "Screen brightness");
         slider(page, 12, 100, manualBrightness, [](lv_event_t *e) {
@@ -575,6 +632,8 @@ const char *refreshHueSetup(const LampState &lampState) {
     const bool busy = choosing || setup.status == HueSetupStatus::Scanning || setup.status == HueSetupStatus::Pairing;
     const bool showScan = !busy && lampState.status != LampStatus::Simulation;
     visible(hueScanButton, showScan);
+    if (showScan) setText(lv_obj_get_child(hueScanButton, 0), lampState.status == LampStatus::Connected
+        ? "Change bulb" : "Find Hue bulb");
     displayedHueScan = setup.scan;
     for (unsigned i = 0; i < MaxHueCandidates; ++i) {
         const bool show = choosing && i < setup.count;
@@ -641,8 +700,8 @@ void refreshRoom() {
     case LampStatus::Unconfigured: detail = "Bulb setup needed"; break;
     case LampStatus::Reconnecting: detail = "Looking for room bulb"; break;
     case LampStatus::Unavailable: detail = "Bulb unavailable"; break;
-    case LampStatus::Connected: detail = state.power ? "Hue connected · On" : "Hue connected · Off"; break;
-    case LampStatus::Simulation: detail = state.power ? "SIMULATED lamp · On" : "SIMULATED lamp · Off"; break;
+    case LampStatus::Connected: detail = state.power ? "Hue connected | On" : "Hue connected | Off"; break;
+    case LampStatus::Simulation: detail = state.power ? "SIMULATED lamp | On" : "SIMULATED lamp | Off"; break;
     }
     if (available && state.model[0]) detail += String(" | ") + state.model;
     if (available && state.firmware[0]) detail += String("  ") + state.firmware;
@@ -657,13 +716,16 @@ void refreshRoom() {
     visible(lv_obj_get_parent(brightness), dim);
     visible(temperatureLabel, warm);
     visible(lv_obj_get_parent(temperature), warm);
-    if (dim && !lv_slider_is_dragged(brightness)) lv_slider_set_value(brightness, state.brightness, LV_ANIM_OFF);
+    if (dim && !lv_slider_is_dragged(brightness)) {
+        lv_slider_set_value(brightness, state.brightness, LV_ANIM_OFF);
+        setText(brightnessLabel, String("Lamp brightness (") + state.brightness + "%)");
+    }
     if (warm && !lv_slider_is_dragged(temperature)) {
         lv_slider_set_range(temperature, state.cool, state.warm);
         if (state.mired) lv_slider_set_value(temperature, state.mired, LV_ANIM_OFF);
     }
     if (warm) setText(temperatureLabel, state.mired
-        ? String("White temperature · ") + (1000000 / state.mired) + " K" : "White temperature · colour active");
+        ? String("White temperature (") + (1000000 / state.mired) + " K)" : "White temperature (colour active)");
 }
 
 struct ConnectCode {
@@ -673,7 +735,8 @@ struct ConnectCode {
 
 ConnectCode PhoneCode{nullptr, "Scan on the same network to pin a note."};
 ConnectCode WifiCode{nullptr, "Scan with your phone to join the room Wi-Fi."};
-lv_obj_t *connectQr, *connectFrame, *connectHint, *wifiLabel, *setupButton, *cancelSetupButton, *wifiButton, *roomCodes;
+lv_obj_t *connectQr, *connectFrame, *connectHint, *wifiLabel, *updateLabel;
+lv_obj_t *setupButton, *cancelSetupButton, *wifiButton, *roomCodes;
 WifiSetup renderedSetup;
 bool redrawSetup;
 
@@ -697,6 +760,8 @@ void refreshWifiSetup() {
     redrawSetup = false;
     const bool active = setup == WifiSetup::Starting || setup == WifiSetup::Scanning || setup == WifiSetup::Joining;
     const bool switching = setup == WifiSetup::Disconnecting || setup == WifiSetup::Reconnecting;
+    visible(updateLabel, !active);
+    visible(wifiLabel, !active);
     visible(setupButton, !active && !switching && !paused);
     visible(cancelSetupButton, active);
     visible(wifiButton, !active && !switching && hasWifiSettings());
@@ -704,14 +769,14 @@ void refreshWifiSetup() {
     visible(roomCodes, !active && !switching && !paused && (*PhoneCode.payload || *WifiCode.payload));
     switch (setup) {
     case WifiSetup::Starting:
-        renderConnectCode(nullptr, "Starting the setup network…");
+        renderConnectCode(nullptr, "Starting the setup network...");
         break;
     case WifiSetup::Scanning:
         renderConnectCode(wifiSetupCode(),
             "Scan to join the setup network. If the form does not open, visit http://192.168.4.1");
         break;
     case WifiSetup::Joining:
-        renderConnectCode(nullptr, "Joining your home Wi-Fi…");
+        renderConnectCode(nullptr, "Joining your home Wi-Fi...");
         break;
     case WifiSetup::Saved:
         renderConnectCode(nullptr, "Wi-Fi saved for this display.");
@@ -726,16 +791,16 @@ void refreshWifiSetup() {
         renderConnectCode(nullptr, "Setup timed out. Tap Set up Wi-Fi to try again.");
         break;
     case WifiSetup::Idle:
-        renderConnectCode(nullptr, "Use your phone to connect this display to home Wi-Fi.");
+        renderConnectCode(nullptr, "Use Set up Wi-Fi to join or change networks from your phone.");
         break;
     case WifiSetup::Disconnecting:
-        renderConnectCode(nullptr, "Turning Wi-Fi off…");
+        renderConnectCode(nullptr, "Turning Wi-Fi off...");
         break;
     case WifiSetup::Paused:
         renderConnectCode(nullptr, "Room lighting stays available over Bluetooth.");
         break;
     case WifiSetup::Reconnecting:
-        renderConnectCode(nullptr, "Turning Wi-Fi back on…");
+        renderConnectCode(nullptr, "Turning Wi-Fi back on...");
         break;
     case WifiSetup::DisconnectFailed:
         renderConnectCode(nullptr, "Could not turn Wi-Fi off. Try Disconnect Wi-Fi again.");
@@ -746,14 +811,13 @@ void refreshWifiSetup() {
     }
 }
 
-lv_obj_t *updateLabel;
-
 void connectView(lv_obj_t *page) {
     PhoneCode.payload = device.phoneUrl;
     WifiCode.payload = device.wifiQr;
     layout(page, LV_FLEX_FLOW_COLUMN, 10);
-    updateLabel = paragraph(page, "");
-    wifiLabel = paragraph(page, "");
+    lv_obj_set_flex_align(page, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    updateLabel = secondaryText(page, "");
+    wifiLabel = paragraph(page, "", &lv_font_montserrat_22);
     auto *row = container(page, LV_FLEX_FLOW_ROW_WRAP);
     setupButton = button(row, "Set up Wi-Fi", [](lv_event_t *) { beginWifiSetup(); });
     cancelSetupButton = button(row, "Cancel setup", [](lv_event_t *) { cancelWifiSetup(); });
@@ -761,7 +825,7 @@ void connectView(lv_obj_t *page) {
     roomCodes = container(page, LV_FLEX_FLOW_ROW);
     if (*PhoneCode.payload) button(roomCodes, "Send a note", showConnectCode, &PhoneCode);
     if (*WifiCode.payload) button(roomCodes, "Guest Wi-Fi", showConnectCode, &WifiCode);
-    connectHint = paragraph(page, "");
+    connectHint = secondaryText(page, "");
     // Keep a four-module white quiet zone around the encoded modules.
     connectFrame = container(page, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_width(connectFrame, LV_SIZE_CONTENT);
@@ -782,6 +846,7 @@ void startUi() {
     auto *root = lv_scr_act();
     lv_obj_set_style_bg_color(root, lv_color_hex(palette->background), 0);
     layout(root, LV_FLEX_FLOW_COLUMN, 0);
+    lv_obj_set_style_pad_gap(root, 0, 0);
     auto *heading = container(root, LV_FLEX_FLOW_ROW, 56);
     lv_obj_set_style_bg_color(heading, lv_color_hex(palette->header), 0);
     lv_obj_set_style_bg_opa(heading, LV_OPA_COVER, 0);
@@ -799,7 +864,10 @@ void startUi() {
     lv_obj_set_style_bg_color(rail, lv_color_hex(palette->action), LV_PART_ITEMS | LV_STATE_CHECKED);
     lv_obj_set_style_bg_opa(rail, LV_OPA_COVER, LV_PART_ITEMS | LV_STATE_CHECKED);
     lv_obj_set_style_text_color(rail, lv_color_hex(palette->actionText), LV_PART_ITEMS | LV_STATE_CHECKED);
-    lv_obj_set_style_border_width(rail, 0, LV_PART_ITEMS | LV_STATE_CHECKED);
+    lv_obj_set_style_border_side(rail, LV_BORDER_SIDE_BOTTOM, LV_PART_ITEMS | LV_STATE_CHECKED);
+    lv_obj_set_style_border_color(rail, lv_color_hex(palette->actionText), LV_PART_ITEMS | LV_STATE_CHECKED);
+    lv_obj_set_style_border_opa(rail, LV_OPA_COVER, LV_PART_ITEMS | LV_STATE_CHECKED);
+    lv_obj_set_style_border_width(rail, 3, LV_PART_ITEMS | LV_STATE_CHECKED);
     lv_obj_set_width(tabs, lv_pct(100));
     lv_obj_set_flex_grow(tabs, 1);
     boardView(lv_tabview_add_tab(tabs, "Board"));
@@ -879,7 +947,7 @@ void loop() {
         String connection = client.online() ? "Connected" : "Offline";
         if (remindersDue) connection += String(" | ") + remindersDue + " due";
         else if (!client.online() && !client.board().isNull())
-            connection += " · saved " + age(client.board()["generated_at"] | "");
+            connection += " | saved " + age(client.board()["generated_at"] | "");
         setText(status, connection);
         auto feed = client.feed();
         visible(demo, feed["demo"] == true);
@@ -895,8 +963,21 @@ void loop() {
             redrawBriefing = false;
             renderedFeed = client.feedChanges();
             renderedMinute = minute;
-            setText(weather, sourceText(feed["weather"].as<JsonObjectConst>(), true));
-            setText(travel, sourceText(feed["tfl"].as<JsonObjectConst>(), false));
+            const auto route = feed["commute"].as<JsonObjectConst>();
+            visible(commuteRoute, !route.isNull());
+            if (!route.isNull()) setText(commuteRoute,
+                displayText(route["station"] | "") + " | " + displayText(route["direction"] | ""));
+            const auto currentWeather = feed["weather"].as<JsonObjectConst>();
+            const auto reading = currentWeather["data"].as<JsonObjectConst>();
+            visible(weatherValue, !reading.isNull());
+            if (!reading.isNull()) setText(weatherValue, String(reading["temperature_c"].as<float>(), 1)
+                + " °C  |  " + displayText(reading["description"] | ""));
+            setText(weather, sourceText(currentWeather));
+            const auto lineStatus = feed["tfl"].as<JsonObjectConst>();
+            setText(travelSource, sourceText(lineStatus));
+            const auto lines = lineStatus["data"].as<JsonArrayConst>();
+            visible(travel, !lines.isNull());
+            if (!lines.isNull()) setText(travel, lineStatusText(lines));
         }
         refreshRoom();
         refreshWifiSetup();
