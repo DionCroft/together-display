@@ -2,6 +2,18 @@
 
 The bridge owns the shared board and persists it in SQLite. Both displays and the optional Discord adapter are clients. Display Wi-Fi sessions are outbound MQTT connections. Hue BLE and the optional environment interface are local to each display.
 
+```mermaid
+flowchart LR
+    A[Display A] <-->|TLS MQTT| M[MQTT broker]
+    B[Display B] <-->|TLS MQTT| M
+    M <-->|Commands and snapshots| P[Python bridge]
+    P <-->|Board state and receipts| S[(SQLite)]
+    D[Optional Discord commands] --> P
+    W[Weather and TfL sources] --> P
+    A <-->|Local Bluetooth| L1[Hue bulb A]
+    B <-->|Local Bluetooth| L2[Hue bulb B]
+```
+
 | Component | Responsibility |
 | --- | --- |
 | Python bridge | Authenticate scope through provisioned MQTT topics, apply canonical board commands, publish snapshots and ingest briefing sources |

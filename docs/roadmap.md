@@ -1,12 +1,10 @@
-# Implementation stages
+# Project status
 
-| Stage | Current implementation | Next evidence |
+| Area | Current evidence | Next hardware check |
 | --- | --- | --- |
-| Shared board | Python/SQLite, MQTT, two-window demo and end-to-end verification | Provision a TLS broker and two devices for daily use |
-| Briefing | Collector-shape adapter, generation and failure fixtures, independent upstream exporter patch | Review the patch, then configure the two locations and refresh schedules |
-| Display | LVGL Board, Briefing and Room, firmware cache/outbox, vendor-derived Guition profile and panel check | Confirm both PCB revisions and test the vendor display demo on hardware |
-| Lighting | Local NimBLE driver and labelled simulator | Commission exact room bulbs and check readback, independent restarts and radio coexistence |
-| Discord | Restricted guild command adapter and host checks | Register and test in the intended private channel |
-| BME688 | Disabled sensor and rear-board design brief | Confirm the connector and enclosure measurements before layout |
-
-See [deployment](deployment.md) and [hardware bring-up](hardware-bringup.md).
+| Shared board | Two physical displays exchanged pinned notes and recorded Seen. The simulator also checks duplicate requests, bridge restarts and offline delivery. | Repeat from the second home’s Wi-Fi. |
+| Briefing | The demo and bridge can use live Open-Meteo/TfL data or structured Discord-Debrief feeds. Fixtures cover stale and unavailable sources. | Configure the weather location and saved commute for each home. |
+| Display and updates | Both Guition displays ran the application. Display B passed the USB-C-down touch check and installed signed OTA firmware over Wi-Fi. | Verify any different panel or PCB revision before flashing. |
+| Discord | A live Discord photo reached the shared board and both displays recorded Seen. | Configure separate Discord permissions for a new deployment. |
+| Lighting | Display B bonded with a Hue LCA001. The [hardware record](hardware-bringup.md#local-hue-bluetooth) lists the checks that passed. | Repeat commissioning with the bulb at the second home. |
+| BME688 breakout | Firmware boots with the sensor disabled. The rear board has a [design brief](../hardware/bme688-breakout/README.md). | Verify connector and enclosure measurements before layout. |

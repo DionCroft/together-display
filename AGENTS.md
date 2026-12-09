@@ -4,7 +4,7 @@
 
 Build Together Display: two USB-powered ESP32-S3 touch displays at different locations, a shared pinned message board, Discord/debrief integration, local Hue BLE control, and a future rear-mounted BME688 breakout.
 
-This repository starts with requirements and examples, not working firmware. The only present hardware is the display boards. The exact board revision and Hue models remain unknown; the BME688 is absent.
+The repository contains the bridge, simulator and firmware. The [hardware test record](docs/hardware-bringup.md) tracks the profiles and behaviours verified on physical devices. The BME688 breakout remains a future project.
 
 Read `CODEX_PROMPT.md`, `docs/architecture.md`, `docs/protocol.md`, `docs/roadmap.md` and the relevant hardware/integration notes before editing. Implement useful runnable increments; do not substitute a planning-only response or a web mockup for the embedded project.
 
