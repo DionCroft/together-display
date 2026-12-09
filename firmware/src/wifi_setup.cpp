@@ -36,14 +36,11 @@ void randomHex(char *buffer, size_t size) {
     buffer[size - 1] = '\0';
 }
 
-void join(const Credentials &credentials) {
-    if (!credentials.ssid[0]) {
-        WiFi.mode(WIFI_OFF);
-        return;
-    }
-    WiFi.mode(WIFI_STA);
+bool join(const Credentials &credentials) {
+    if (!credentials.ssid[0]) return WiFi.mode(WIFI_OFF);
+    if (!WiFi.mode(WIFI_STA)) return false;
     WiFi.setAutoReconnect(true);
-    WiFi.begin(credentials.ssid, credentials.password);
+    return WiFi.begin(credentials.ssid, credentials.password) != WL_CONNECT_FAILED;
 }
 
 bool parseCredentials(WebServer &server, Credentials &result) {
@@ -161,6 +158,33 @@ void worker(void *) {
     state = runSetup();
     vTaskDelete(nullptr);
 }
+
+bool setupBusy(WifiSetup status) {
+    return status == WifiSetup::Starting || status == WifiSetup::Scanning || status == WifiSetup::Joining
+        || status == WifiSetup::Disconnecting || status == WifiSetup::Reconnecting;
+}
+
+bool paused(WifiSetup status) {
+    return status == WifiSetup::Paused || status == WifiSetup::ReconnectFailed;
+}
+
+void toggleWorker(void *) {
+    if (state == WifiSetup::Disconnecting) {
+        WiFi.setAutoReconnect(false);
+        if (WiFi.mode(WIFI_OFF)) {
+            Serial.println("Wi-Fi disabled at the display");
+            state = WifiSetup::Paused;
+        } else {
+            WiFi.setAutoReconnect(true);
+            state = WifiSetup::DisconnectFailed;
+        }
+    } else {
+        const bool started = join(current);
+        if (started) Serial.println("Wi-Fi reconnect requested");
+        state = started ? WifiSetup::Idle : WifiSetup::ReconnectFailed;
+    }
+    vTaskDelete(nullptr);
+}
 }
 
 void startWifi() {
@@ -181,7 +205,7 @@ bool wifiConnected() { return WiFi.status() == WL_CONNECTED; }
 
 void beginWifiSetup() {
     const auto active = state.load();
-    if (active == WifiSetup::Starting || active == WifiSetup::Scanning || active == WifiSetup::Joining) return;
+    if (setupBusy(active) || paused(active)) return;
     // Enable radio entropy before generating a fresh, one-session access point password.
     WiFi.mode(*current.ssid ? WIFI_AP_STA : WIFI_AP);
     char suffix[7];
@@ -198,5 +222,14 @@ void beginWifiSetup() {
 }
 
 void cancelWifiSetup() { cancelled = true; }
+void toggleSavedWifi() {
+    const auto previous = state.load();
+    if (setupBusy(previous) || !hasWifiSettings()) return;
+    const bool reconnecting = paused(previous);
+    state = reconnecting ? WifiSetup::Reconnecting : WifiSetup::Disconnecting;
+    if (xTaskCreate(toggleWorker, "td-wifi-link", 4096, nullptr, 1, nullptr) != pdPASS)
+        state = reconnecting ? WifiSetup::ReconnectFailed : WifiSetup::DisconnectFailed;
+}
+
 WifiSetup wifiSetup() { return state.load(); }
 const char *wifiSetupCode() { return qr; }

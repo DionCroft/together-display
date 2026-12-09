@@ -11,7 +11,7 @@ The application uses Arduino-ESP32 2.0.17 on PlatformIO Espressif32 6.10.0, LVGL
 From the repository root, with PlatformIO Core on PATH:
 
 ```powershell
-$scratch = 'E:\Temp\viper\together-display-firmware'
+$scratch = Join-Path ([System.IO.Path]::GetTempPath()) 'together-display-firmware'
 New-Item -ItemType Directory -Force $scratch | Out-Null
 $env:TEMP = $env:TMP = $env:TMPDIR = $scratch
 $env:PLATFORMIO_CORE_DIR = "$scratch\pio"
@@ -39,6 +39,8 @@ The built-in LVGL Montserrat font provides basic Latin text and a fixed subset o
 ## Connect view
 
 Use **Connect → Set up Wi-Fi** to join or change the display's home network without rebuilding its firmware. On a provisioned display with no saved Wi-Fi, the Connect tab opens at boot. Scan the QR with the phone camera and accept the temporary `Together-…` Wi-Fi network. Enter the home 2.4 GHz Wi-Fi name and WPA2 Personal password in the setup form. If the form does not open, stay connected to the temporary network and visit `http://192.168.4.1` in a browser.
+
+Use **Disconnect Wi-Fi** to turn off Wi-Fi on a provisioned display. The display retains the saved network and Room lighting still uses Bluetooth. **Reconnect Wi-Fi** or a display reboot restores normal Wi-Fi operation.
 
 The display saves new credentials in NVS after joining and getting an IP address. Cancelling, waiting five minutes without submitting, or entering credentials that cannot connect closes the setup network and restores the previous Wi-Fi settings. If the Connect tab says **Wi-Fi connected** while the header remains **Offline**, check the broker route, time and credentials. USB commissioning still supplies the display's identity, broker and OTA trust. Later signed updates preserve the saved Wi-Fi.
 

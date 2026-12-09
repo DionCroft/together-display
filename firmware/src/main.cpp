@@ -673,7 +673,7 @@ struct ConnectCode {
 
 ConnectCode PhoneCode{nullptr, "Scan on the same network to pin a note."};
 ConnectCode WifiCode{nullptr, "Scan with your phone to join the room Wi-Fi."};
-lv_obj_t *connectQr, *connectFrame, *connectHint, *wifiLabel, *setupButton, *cancelSetupButton, *roomCodes;
+lv_obj_t *connectQr, *connectFrame, *connectHint, *wifiLabel, *setupButton, *cancelSetupButton, *wifiButton, *roomCodes;
 WifiSetup renderedSetup;
 bool redrawSetup;
 
@@ -690,14 +690,18 @@ void showConnectCode(lv_event_t *event) {
 
 void refreshWifiSetup() {
     const auto setup = wifiSetup();
-    setText(wifiLabel, wifiConnected() ? "Wi-Fi connected" : "Wi-Fi disconnected");
+    const bool paused = setup == WifiSetup::Paused || setup == WifiSetup::ReconnectFailed;
+    setText(wifiLabel, paused ? "Wi-Fi off" : wifiConnected() ? "Wi-Fi connected" : "Wi-Fi disconnected");
     if (setup == renderedSetup && !redrawSetup) return;
     renderedSetup = setup;
     redrawSetup = false;
     const bool active = setup == WifiSetup::Starting || setup == WifiSetup::Scanning || setup == WifiSetup::Joining;
-    visible(setupButton, !active);
+    const bool switching = setup == WifiSetup::Disconnecting || setup == WifiSetup::Reconnecting;
+    visible(setupButton, !active && !switching && !paused);
     visible(cancelSetupButton, active);
-    visible(roomCodes, !active && (*PhoneCode.payload || *WifiCode.payload));
+    visible(wifiButton, !active && !switching && hasWifiSettings());
+    setText(lv_obj_get_child(wifiButton, 0), paused ? "Reconnect Wi-Fi" : "Disconnect Wi-Fi");
+    visible(roomCodes, !active && !switching && !paused && (*PhoneCode.payload || *WifiCode.payload));
     switch (setup) {
     case WifiSetup::Starting:
         renderConnectCode(nullptr, "Starting the setup network…");
@@ -724,6 +728,21 @@ void refreshWifiSetup() {
     case WifiSetup::Idle:
         renderConnectCode(nullptr, "Use your phone to connect this display to home Wi-Fi.");
         break;
+    case WifiSetup::Disconnecting:
+        renderConnectCode(nullptr, "Turning Wi-Fi off…");
+        break;
+    case WifiSetup::Paused:
+        renderConnectCode(nullptr, "Room lighting stays available over Bluetooth.");
+        break;
+    case WifiSetup::Reconnecting:
+        renderConnectCode(nullptr, "Turning Wi-Fi back on…");
+        break;
+    case WifiSetup::DisconnectFailed:
+        renderConnectCode(nullptr, "Could not turn Wi-Fi off. Try Disconnect Wi-Fi again.");
+        break;
+    case WifiSetup::ReconnectFailed:
+        renderConnectCode(nullptr, "Could not turn Wi-Fi back on. Try Reconnect Wi-Fi again.");
+        break;
     }
 }
 
@@ -735,9 +754,10 @@ void connectView(lv_obj_t *page) {
     layout(page, LV_FLEX_FLOW_COLUMN, 10);
     updateLabel = paragraph(page, "");
     wifiLabel = paragraph(page, "");
-    auto *row = container(page, LV_FLEX_FLOW_ROW);
+    auto *row = container(page, LV_FLEX_FLOW_ROW_WRAP);
     setupButton = button(row, "Set up Wi-Fi", [](lv_event_t *) { beginWifiSetup(); });
     cancelSetupButton = button(row, "Cancel setup", [](lv_event_t *) { cancelWifiSetup(); });
+    wifiButton = button(row, "Disconnect Wi-Fi", [](lv_event_t *) { toggleSavedWifi(); });
     roomCodes = container(page, LV_FLEX_FLOW_ROW);
     if (*PhoneCode.payload) button(roomCodes, "Send a note", showConnectCode, &PhoneCode);
     if (*WifiCode.payload) button(roomCodes, "Guest Wi-Fi", showConnectCode, &WifiCode);
