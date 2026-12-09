@@ -7,6 +7,8 @@
 #include <Arduino_GFX_Library.h>
 #include <TAMC_GT911.h>
 #include <Wire.h>
+#include <esp_heap_caps.h>
+#include "board_lvgl_memory.h"
 #endif
 
 namespace {
@@ -34,6 +36,7 @@ Arduino_ST7701_RGBPanel panel(&bus, GFX_NOT_DEFINED, 0, false, Width, Height,
     10, 8, 50 /* horizontal front/pulse/back */, 10, 8, 20 /* vertical */);
 TAMC_GT911 touch(19, 45, -1, -1, Width, Height);
 lv_indev_drv_t inputDriver;
+void *lvglPool;
 
 bool preparePanelInit() {
     // Guition's bundled driver resets the panel, clears MDT and sends INV OFF.
@@ -79,6 +82,10 @@ void flush(lv_disp_drv_t *driver, const lv_area_t *area, lv_color_t *colors) {
 }
 }
 
+#ifdef TOGETHER_GUITION_4848S040
+void *together_lvgl_pool(size_t) { return lvglPool; }
+#endif
+
 bool startBoard() {
 #ifdef TOGETHER_GUITION_4848S040
     if (!psramFound() || !preparePanelInit()) return false;
@@ -92,6 +99,9 @@ bool startBoard() {
     ledcSetup(Pwm, 12000, 8);
     ledcAttachPin(Backlight, Pwm);
     screenBrightness(78);
+    // Keep the UI pool in PSRAM so MQTT and OTA can allocate TLS buffers in internal RAM.
+    lvglPool = heap_caps_malloc(LV_MEM_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!lvglPool) return false;
 #endif
     lv_init();
     lv_disp_draw_buf_init(&buffer, pixels, nullptr, Width * Rows);

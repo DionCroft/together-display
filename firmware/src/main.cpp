@@ -922,7 +922,8 @@ void setup() {
     client.begin();
     lamp.begin();
     startUpdates();
-    Serial.println("Together Display ready | Sensor not connected");
+    Serial.printf("Together Display ready | Build %lu | %s | Sensor not connected\n",
+                  updateSequence(), displayText(device.name).c_str());
     updatedAt = millis();
 }
 

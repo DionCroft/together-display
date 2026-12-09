@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <WiFi.h>
+#include <esp_heap_caps.h>
 #include <esp_http_client.h>
 #include <esp_ota_ops.h>
 #include <mbedtls/base64.h>
@@ -56,11 +57,13 @@ private:
 };
 
 bool manifest(JsonDocument &out) {
-    HttpsReader stream;
-    const int size = stream.open(device.otaUrl);
-    if (size <= 0 || size > MaxManifest) return false;
     char data[MaxManifest];
-    if (!stream.read(data, size)) return false;
+    int size;
+    {
+        HttpsReader stream;
+        size = stream.open(device.otaUrl);
+        if (size <= 0 || size > MaxManifest || !stream.read(data, static_cast<size_t>(size))) return false;
+    }
 
     JsonDocument envelope;
     if (deserializeJson(envelope, data, size, DeserializationOption::NestingLimit(3))) return false;
@@ -120,23 +123,31 @@ bool download(const char *url, size_t size, const char *hash) {
 
 void poll() {
     status = Status::Checking;
+    constexpr auto Caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    Serial.printf("OTA check | Internal heap %u bytes | Largest block %u bytes\n",
+                  static_cast<unsigned>(heap_caps_get_free_size(Caps)),
+                  static_cast<unsigned>(heap_caps_get_largest_free_block(Caps)));
     JsonDocument release;
     if (!manifest(release) || release["schema"] != 1
         || strcmp(release["target"] | "", "guition-4848s040")
         || !release["sequence"].is<unsigned long>() || !release["size"].is<size_t>()) {
         status = Status::Failure;
+        Serial.println("OTA check failed | Signed manifest unavailable or invalid");
         return;
     }
     if (release["sequence"].as<unsigned long>() <= updateSequence()) {
         status = Status::Current;
+        Serial.printf("OTA current | Build %lu\n", updateSequence());
         return;
     }
     status = Status::Downloading;
     if (!download(release["url"] | "", release["size"].as<size_t>(), release["sha256"] | "")) {
         status = Status::Failure;
+        Serial.println("OTA download failed | Existing app unchanged");
         return;
     }
-    Serial.println("Verified Together Display update; restarting");
+    Serial.printf("Verified Together Display update | Build %lu | Restarting\n",
+                  release["sequence"].as<unsigned long>());
     delay(800);
     ESP.restart();
 }
